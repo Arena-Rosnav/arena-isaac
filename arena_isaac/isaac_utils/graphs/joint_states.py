@@ -27,7 +27,7 @@ def joint_states(graph_path: str, prim_path: str, joint_states_topic: str) -> bo
     # publisher targetPrim is deprecated and its reader finds no joints under asset
     # structure 3.0 (joints live in the sibling Physics scope), feed it from the
     # tensor-backed read node instead
-    on_playback_tick = graph.node('on_playback_tick', 'omni.graph.action.OnPlaybackTick')
+    tick, tick_out = graph.exchange_tick()
     read_joint_state = graph.node('read_joint_state', 'isaacsim.sensors.physics.IsaacReadJointState')
     publish_joint_state = graph.node('publish_joint_state', 'isaacsim.ros2.bridge.ROS2PublishJointState')
     read_sim_time = graph.node('read_sim_time', 'isaacsim.core.nodes.IsaacReadSimulationTime')
@@ -38,7 +38,7 @@ def joint_states(graph_path: str, prim_path: str, joint_states_topic: str) -> bo
     publish_joint_state.attribute('topicName', joint_states_topic)
 
     # Connect nodes
-    on_playback_tick.connect('tick', read_joint_state, 'execIn')
+    tick.connect(tick_out, read_joint_state, 'execIn')
     read_joint_state.connect('execOut', publish_joint_state, 'execIn')
     for attr in (
         'jointNames',

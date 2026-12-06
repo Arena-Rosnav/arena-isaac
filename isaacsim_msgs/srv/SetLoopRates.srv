@@ -1,0 +1,6 @@
+float64 physics  # seconds per physics step
+float64 render   # seconds per rendered frame
+float64 ros      # seconds per ROS exchange tick
+---
+bool success
+string message

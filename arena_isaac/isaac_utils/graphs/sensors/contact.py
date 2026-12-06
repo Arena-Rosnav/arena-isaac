@@ -86,7 +86,7 @@ class SensorContact(SensorBase):
 
         graph = Graph(self.graph_path)
 
-        on_playback_tick = graph.node("on_playback_tick", "omni.graph.action.OnPlaybackTick")
+        tick, tick_out = graph.exchange_tick()
         read_contact_sensor = graph.node("read_contact_sensor", "isaacsim.sensors.physics.IsaacReadContactSensor")
         ros2_publisher = graph.node("ros2_publisher", "isaacsim.ros2.bridge.ROS2Publisher")
         get_contact_prim = graph.node('get_contact_prim', 'omni.replicator.core.OgnGetPrimAtPath')
@@ -94,7 +94,7 @@ class SensorContact(SensorBase):
         get_contact_prim.attribute('paths', [self.prim_path])
         get_contact_prim.connect('prims', read_contact_sensor, 'csPrim')
 
-        on_playback_tick.connect("tick", read_contact_sensor, "execIn")
+        tick.connect(tick_out, read_contact_sensor, "execIn")
 
         ros2_publisher.create_attribute("in_contact", "bool")
         ros2_publisher.create_attribute("force_value", "float")

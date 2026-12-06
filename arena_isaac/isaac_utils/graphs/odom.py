@@ -31,15 +31,15 @@ def odom(
 
     newton = physics_engine() == 'newton'
 
-    on_playback_tick = graph.node('on_playback_tick', 'omni.graph.action.OnPlaybackTick')
+    tick, tick_out = graph.exchange_tick()
     read_simulation_time = graph.node('read_simulation_time', 'isaacsim.core.nodes.IsaacReadSimulationTime')
     read_simulation_time.attribute('resetOnStop', False)
     base = base_pose(graph, 'base_link_pose', offset_translation, offset_orientation, body_is_matrix=not newton)
     publish_map = graph.node(_MAP_NODE, 'isaacsim.ros2.bridge.ROS2PublishRawTransformTree')
     publish_odom = graph.node('publish_odom', 'isaacsim.ros2.bridge.ROS2PublishRawTransformTree')
 
-    on_playback_tick.connect('tick', base, 'execIn')
-    on_playback_tick.connect('tick', publish_map, 'execIn')
+    tick.connect(tick_out, base, 'execIn')
+    tick.connect(tick_out, publish_map, 'execIn')
     base.connect('execOut', publish_odom, 'execIn')
     read_simulation_time.connect('simulationTime', publish_odom, 'timeStamp')
     read_simulation_time.connect('simulationTime', publish_map, 'timeStamp')

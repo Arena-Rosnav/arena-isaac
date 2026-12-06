@@ -170,14 +170,14 @@ import rclpy.executors
 import rclpy.node
 import std_srvs.srv
 from builtin_interfaces.msg import Time as TimeMsg
-from isaacsim_msgs.srv import StepSimulation
+from isaacsim_msgs.srv import SetLoopRates, StepSimulation
 from rosgraph_msgs.msg import Clock
 
 # graphs
-from isaac_utils.graphs import rebuild_graphs, renew_physics_views
+from isaac_utils.graphs import rebuild_graphs, renew_physics_views, set_exchange_step
 from isaac_utils.graphs.control import release
 from isaac_utils.graphs.time import PublishTime
-from isaac_utils.utils import weld
+from isaac_utils.utils import loop_rates, weld
 from isaac_utils.utils.material import Material, PhysicsParams
 from isaac_utils.utils.path import world_path
 
@@ -307,10 +307,6 @@ def _newton_apply_solver_cfg() -> None:
     ns.cfg.num_substeps = 1
 
 
-# odd physics steps per frame, an even count leaves newton's teleports on the stale state buffer
-RENDERING_DT = 1.0 / 50.0
-PHYSICS_DT = RENDERING_DT / 5
-
 if PHYSICS_ENGINE == "newton":
     # python.sh does not autoload the newton extensions (only isaac-sim.newton.sh does),
     # and the engine switch must happen before any physics scene exists.
@@ -324,7 +320,7 @@ if PHYSICS_ENGINE == "newton":
     SimulationManager.switch_physics_engine("newton")
 stage_guard = _StageEditGuard(omni.usd.get_context().get_stage())
 
-world = World(physics_dt=PHYSICS_DT, rendering_dt=RENDERING_DT)
+world = World(physics_dt=loop_rates.physics_dt, rendering_dt=loop_rates.render_dt)
 if PHYSICS_ENGINE == "newton":
     _newton_apply_solver_cfg()
 world.scene.add_ground_plane(size=100, z_position=-3.0)
@@ -389,6 +385,11 @@ class IsaacController(rclpy.node.Node):
             os.path.join('isaac/StepSimulationN'),
             self._cb_step_n,
         )
+        self.__loop_rates_srv = self.create_service(
+            SetLoopRates,
+            'isaac/SetLoopRates',
+            self._cb_set_loop_rates,
+        )
 
     def _cb_show_ceilings(self, request: std_srvs.srv.SetBool.Request, response: std_srvs.srv.SetBool.Response) -> std_srvs.srv.SetBool.Response:
         from isaac_utils.utils import ceilings
@@ -421,8 +422,23 @@ class IsaacController(rclpy.node.Node):
         self._pending_steps += request.steps
         response.success = True
         current = _newton_sim_time() if PHYSICS_ENGINE == "newton" else world.current_time
-        response.target_sim_time = current + request.steps * RENDERING_DT
+        response.target_sim_time = current + request.steps * loop_rates.render_dt
         response.error_msg = ""
+        return response
+
+    def _cb_set_loop_rates(self, request: SetLoopRates.Request, response: SetLoopRates.Response) -> SetLoopRates.Response:
+        message = loop_rates.check(request.physics, request.render, request.ros, PHYSICS_ENGINE)
+        if message:
+            response.success = False
+            response.message = message
+            return response
+        world.set_simulation_dt(physics_dt=request.physics, rendering_dt=request.render)
+        loop_rates.configure(request.physics, request.render, request.ros)
+        pedestrian_runtime.set_substeps_per_frame(loop_rates.physics_steps_per_frame())
+        set_exchange_step(loop_rates.ros_step())
+        carb.log_info(f"loop rates: physics={request.physics} render={request.render} ros={request.ros}")
+        response.success = True
+        response.message = ""
         return response
 
     def drain(self, limit: int) -> None:
@@ -522,7 +538,7 @@ def main(args: list[str] | None = None):
         # the solver consumes the extension cfg at first play, before the resume path
         _newton_apply_solver_cfg()
 
-    pedestrian_runtime.initialize(world, round(RENDERING_DT / PHYSICS_DT))
+    pedestrian_runtime.initialize(world, loop_rates.physics_steps_per_frame())
     world.add_physics_callback('arena/tick', _physics_tick)
 
     import isaac_utils.config.photoreal as photoreal

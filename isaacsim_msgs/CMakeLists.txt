@@ -35,6 +35,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   srv/GetPrims.srv
   srv/ResetWorld.srv
   srv/SetLights.srv
+  srv/SetLoopRates.srv
   srv/SetMapOffset.srv
   srv/SpawnArticulated.srv
   srv/SpawnCeilings.srv

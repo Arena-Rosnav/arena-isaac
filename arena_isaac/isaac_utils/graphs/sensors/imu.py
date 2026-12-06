@@ -68,7 +68,7 @@ class SensorIMU(SensorBase):
 
         graph = Graph(os.path.join(self.prim_path, 'IMUPublisher'))
 
-        on_playback_tick = graph.node("on_playback_tick", "omni.graph.action.OnPlaybackTick")
+        tick, tick_out = graph.exchange_tick()
         read_imu = graph.node("read_imu", "isaacsim.sensors.physics.IsaacReadIMU")
         ros2_publish_imu = graph.node("ros2_publish_imu", "isaacsim.ros2.bridge.ROS2PublishImu")
         get_imu_prim = graph.node('get_imu_prim', 'omni.replicator.core.OgnGetPrimAtPath')
@@ -77,7 +77,7 @@ class SensorIMU(SensorBase):
         get_imu_prim.connect('prims', read_imu, 'imuPrim')
 
         # Connect the nodes
-        on_playback_tick.connect("tick", read_imu, "execIn")  # Trigger IMU data reading
+        tick.connect(tick_out, read_imu, "execIn")  # Trigger IMU data reading
         read_imu.connect("execOut", ros2_publish_imu, "execIn")  # Trigger IMU data publishing
         read_imu.connect("angVel", ros2_publish_imu, "angularVelocity")  # Pass angular velocity
         read_imu.connect("linAcc", ros2_publish_imu, "linearAcceleration")  # Pass linear acceleration

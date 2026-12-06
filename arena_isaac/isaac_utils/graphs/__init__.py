@@ -59,6 +59,21 @@ def rebuild_graphs() -> None:
         rebuild()
 
 
+_gates: dict[str, "_Node"] = {}
+
+
+def set_exchange_step(step: int) -> None:
+    """Set the frames per tick of every live exchange gate."""
+    import omni.usd
+
+    stage = omni.usd.get_context().get_stage()
+    for graph_path in list(_gates):
+        if not stage.GetPrimAtPath(graph_path).IsValid():
+            del _gates[graph_path]
+            continue
+        og.Controller.attribute(f"{_gates[graph_path].path}.inputs:step").set(step)
+
+
 class _Node:
     def __init__(
         self,
@@ -134,6 +149,17 @@ class Graph:
     ) -> _Node:
         self._nodes.append(node := _Node(self, name, type_, values=values, connections=connections))
         return node
+
+    def exchange_tick(self) -> tuple[_Node, str]:
+        """Tick source node and output name for a ROS exchange graph, gated to every dt.ros."""
+        from isaac_utils.utils import loop_rates
+
+        on_playback_tick = self.node('on_playback_tick', 'omni.graph.action.OnPlaybackTick')
+        gate = self.node('ros_gate', 'isaacsim.core.nodes.IsaacSimulationGate')
+        _gates[self.path] = gate
+        gate.attribute('step', loop_rates.ros_step())
+        on_playback_tick.connect('tick', gate, 'execIn')
+        return gate, 'execOut'
 
     def add_action(self, action: typing.Callable[[], typing.Any]):
         self._actions.append(action)

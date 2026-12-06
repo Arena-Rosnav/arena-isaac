@@ -16,6 +16,9 @@ class PedRegistry:
         self._substep = 0
         self._pending_dt = 0.0
 
+    def set_substeps_per_frame(self, substeps_per_frame: int) -> None:
+        self._substeps_per_frame = substeps_per_frame
+
     def spawn(self, sim_path: str, ped: Ped) -> None:
         if sim_path in self._peds:
             import carb

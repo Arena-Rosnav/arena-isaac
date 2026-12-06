@@ -43,6 +43,9 @@ class PedRuntime:
         self._registry = PedRegistry(self._writer, substeps_per_frame)
         self._externals: dict[str, ExternalPoseProvider] = {}
 
+    def set_substeps_per_frame(self, substeps_per_frame: int) -> None:
+        self._registry.set_substeps_per_frame(substeps_per_frame)
+
     def begin_frame(self) -> None:
         self._registry.begin_frame()
 
@@ -190,6 +193,10 @@ def _get() -> PedRuntime:
     if _runtime is None:
         raise RuntimeError("peds runtime not initialized")
     return _runtime
+
+
+def set_substeps_per_frame(substeps_per_frame: int) -> None:
+    _get().set_substeps_per_frame(substeps_per_frame)
 
 
 def begin_frame() -> None:
