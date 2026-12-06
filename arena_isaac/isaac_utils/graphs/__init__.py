@@ -11,13 +11,28 @@ def physics_engine() -> str:
 
 
 def renew_physics_views() -> bool:
-    """Drop tensor simulation views a prim deletion invalidated so the next play recreates them."""
+    """Replace the shared tensor simulation views a prim deletion invalidated, without reloading physics."""
+    import omni.physics.tensors
+    import omni.physx
+    import omni.usd
     from isaacsim.core.simulation_manager import SimulationManager
 
+    omni.physx.get_physx_simulation_interface().flush_changes()
     views = (SimulationManager.get_physics_sim_view(), SimulationManager.get_physics_simulation_view())
     if all(view is None or view.is_valid for view in views):
         return False
-    SimulationManager.invalidate_physics()
+    stage_id = omni.usd.get_context().get_stage_id()
+    engine = SimulationManager.get_active_physics_engine()
+
+    def view(frontend: str) -> omni.physics.tensors.SimulationView:
+        created = omni.physics.tensors.create_simulation_view(frontend, stage_id=stage_id, backend=engine)
+        created.set_subspace_roots("/")
+        return created
+
+    if SimulationManager.get_physics_simulation_view() is not None:
+        SimulationManager._physics_sim_view__warp = view("warp")
+    if SimulationManager.get_physics_sim_view() is not None:
+        SimulationManager._physics_sim_view = view(SimulationManager.get_backend())
     return True
 
 

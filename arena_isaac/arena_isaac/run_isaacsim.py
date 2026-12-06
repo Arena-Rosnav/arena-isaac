@@ -174,6 +174,7 @@ from isaacsim_msgs.srv import StepSimulation
 from rosgraph_msgs.msg import Clock
 
 # graphs
+from isaac_utils.graphs import rebuild_graphs, renew_physics_views
 from isaac_utils.graphs.control import release
 from isaac_utils.graphs.time import PublishTime
 from isaac_utils.utils import weld
@@ -583,8 +584,6 @@ def main(args: list[str] | None = None):
                     elif stage_guard.flush():
                         # prim deletions during the pause invalidate the tensor
                         # views cached in bridge graph nodes
-                        from isaac_utils.graphs import rebuild_graphs, renew_physics_views
-
                         if renew_physics_views():
                             carb.log_info("arena: physics views renewed after a deletion")
                         rebuild_graphs()
@@ -609,6 +608,10 @@ def main(args: list[str] | None = None):
                     world.pause()
                     was_playing = False
                     newton_bounce_hold = 30
+                elif PHYSICS_ENGINE != "newton" and stage_guard.pending() and renew_physics_views():
+                    carb.log_info("arena: physics views renewed after a deletion")
+                    rebuild_graphs()
+                    stage_guard.flush()
                 else:
                     pedestrian_runtime.begin_frame()
                     world.step(render=True)

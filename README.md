@@ -24,7 +24,7 @@ The bridge logs one `topic_bridge: position drive <joint> kp=... kd=... max_forc
 
 ## Removing robots
 
-Deleting a robot's prims invalidates the physics tensor simulation view that every articulation shares, and the first step on that view crashes PhysX. When the sim resumes after a stage edit, the main loop drops the invalid views (`renew_physics_views` in `isaac_utils/graphs`), so the play that follows recreates them, and then rebuilds the bridge graphs that cached them.
+Deleting a robot's prims, or an articulated object such as a door, invalidates the physics tensor simulation view that every articulation shares, and the first step on that view crashes PhysX. Before the first step after a stage edit, and when the sim resumes from a pause, the main loop flushes the edits to PhysX and, when the shared views went invalid, replaces them with new ones without reloading physics (`renew_physics_views` in `isaac_utils/graphs`), then rebuilds the bridge graphs that cached them. Sensors holding their own views, such as the IMU, keep working.
 
 ## Carrying objects
 
