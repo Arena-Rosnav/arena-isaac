@@ -36,6 +36,8 @@ def renew_physics_views() -> bool:
     return True
 
 
+_NODE_EXTENSIONS: typing.Final[dict[str, str]] = {"isaacsim.sensors.physics": "isaacsim.sensors.physics.nodes"}
+
 _rebuilders: dict[str, typing.Callable[[], object]] = {}
 
 
@@ -192,4 +194,4 @@ class Graph:
 
         for node in self._nodes:
             ext_name = '.'.join(node.type.split('.')[:-1])
-            extensions.enable_extension(ext_name)
+            extensions.enable_extension(_NODE_EXTENSIONS.get(ext_name, ext_name))

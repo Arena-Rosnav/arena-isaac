@@ -122,7 +122,7 @@ omni.usd.get_context().new_stage()
 
 for _ext in (
     "isaacsim.ros2.bridge",
-    "isaacsim.sensors.physics",
+    "isaacsim.sensors.experimental.physics",
     "isaacsim.sensors.physics.nodes",
     "isaacsim.sensors.camera",
     "isaacsim.sensors.experimental.rtx",
@@ -154,12 +154,6 @@ _carb_settings.set("/rtx/rtpt/gaussian/skipTonemapping/enabled", True)
 _carb_settings.set("/exts/isaacsim.ros2.bridge/publish_without_verification", True)
 
 #Import services
-# isaacsim.sensors.physics ships in extsDeprecated, but `isaacsim.sensors` was
-# already imported from the sibling sensor extensions, so its cached __path__
-# never picks up the deprecated portion and the physics import resolves to an
-# empty namespace ("unknown location"). Drop the cached namespace so the import
-# below rebuilds __path__ across every enabled portion.
-import importlib
 import time
 
 import numpy as np
@@ -171,7 +165,13 @@ import rclpy.node
 import std_srvs.srv
 from builtin_interfaces.msg import Time as TimeMsg
 from isaacsim_msgs.srv import SetLoopRates, StepSimulation
+from peds import runtime as pedestrian_runtime
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rosgraph_msgs.msg import Clock
+
+from arena_isaac import run_after_tick_queue
+from arena_isaac.moving import moving_boxes
+from arena_isaac.services import services, subscriptions
 
 # graphs
 from isaac_utils.graphs import rebuild_graphs, renew_physics_views, set_exchange_step
@@ -180,16 +180,6 @@ from isaac_utils.graphs.time import PublishTime
 from isaac_utils.utils import loop_rates, weld
 from isaac_utils.utils.material import Material, PhysicsParams
 from isaac_utils.utils.path import world_path
-
-importlib.invalidate_caches()
-for _mod in [_m for _m in sys.modules if _m == "isaacsim.sensors" or _m.startswith("isaacsim.sensors.physics")]:
-    del sys.modules[_mod]
-from peds import runtime as pedestrian_runtime
-from rclpy.qos import QoSProfile, ReliabilityPolicy
-
-from arena_isaac import run_after_tick_queue
-from arena_isaac.moving import moving_boxes
-from arena_isaac.services import services, subscriptions
 
 # fmt: on
 # ======================================Base======================================

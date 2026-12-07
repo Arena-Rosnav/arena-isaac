@@ -1,3 +1,4 @@
+import functools
 import os
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
@@ -5,10 +6,10 @@ from collections.abc import Sequence
 import attrs
 import omni.graph.core as og
 import omni.usd
-from isaacsim.sensors.physics import ContactSensor
+from isaacsim.sensors.experimental.physics import Contact
 from pxr import Usd, UsdPhysics
 
-from isaac_utils.graphs import Graph
+from isaac_utils.graphs import Graph, register_rebuilder
 
 from . import SensorBase, resolve_link_prim
 
@@ -62,18 +63,14 @@ class SensorContact(SensorBase):
     def simulate(self, base_prim: str):
         link_prim = resolve_link_prim(base_prim, self.parent_frame, require_rigid_body=True)
         parent_prim = self._collision_prim(link_prim) or link_prim
-        contact_sensor = ContactSensor(
-            prim_path=os.path.join(parent_prim, self.name),
-            name="Contact_Sensor",
-            frequency=self.config.update_rate,
+        contact = Contact(
+            os.path.join(parent_prim, self.name),
             min_threshold=0,
             max_threshold=10000000,
             radius=-1,
         )
-        if contact_sensor:
-            contact_sensor.initialize()
-            self.prim_path = contact_sensor.prim_path
-            self.graph_path = os.path.join(base_prim, f'{self.name}_ContactPublisher')
+        self.prim_path = contact.paths[0]
+        self.graph_path = os.path.join(base_prim, f'{self.name}_ContactPublisher')
 
     def paths(self) -> Sequence[str]:
         if self.prim_path is None or self.graph_path is None:
@@ -107,4 +104,5 @@ class SensorContact(SensorBase):
         ros2_publisher.attribute("messageName", "ContactSensor")
 
         graph.load_extensions()
+        register_rebuilder(graph.path, functools.partial(self.publish, base_topic))
         return graph.execute(og.Controller())

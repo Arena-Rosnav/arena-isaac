@@ -1,12 +1,13 @@
+import functools
 import os
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 
 import attrs
 import omni.graph.core as og
-from isaacsim.sensors.physics import IMUSensor
+from isaacsim.sensors.experimental.physics import IMU
 
-from isaac_utils.graphs import Graph
+from isaac_utils.graphs import Graph, register_rebuilder
 
 from . import SensorBase, join_topic, resolve_link_prim
 
@@ -45,17 +46,13 @@ class SensorIMU(SensorBase):
 
     def simulate(self, base_prim: str):
         link_prim = resolve_link_prim(base_prim, self.parent_frame, require_rigid_body=True)
-        imu_sensor = IMUSensor(
-            prim_path=os.path.join(link_prim, self.name),
-            name=self.name,
-            # frequency=self.config.update_rate, # api is broken
+        imu = IMU(
+            os.path.join(link_prim, self.name),
             linear_acceleration_filter_size=10,
             angular_velocity_filter_size=10,
             orientation_filter_size=10,
         )
-        if imu_sensor:
-            imu_sensor.initialize()
-            self.prim_path = imu_sensor.prim_path
+        self.prim_path = imu.paths[0]
 
     def paths(self) -> Sequence[str]:
         if not self.prim_path:
@@ -92,4 +89,5 @@ class SensorIMU(SensorBase):
         ros2_publish_imu.attribute("queueSize", 10)
 
         graph.load_extensions()
+        register_rebuilder(graph.path, functools.partial(self.publish, base_topic))
         return graph.execute(og.Controller())
