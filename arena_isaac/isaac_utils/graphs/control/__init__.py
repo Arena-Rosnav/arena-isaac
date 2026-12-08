@@ -7,7 +7,8 @@ import omni.usd
 from pxr import PhysxSchema, Sdf, Usd, UsdPhysics
 
 from isaac_utils.graphs import physics_engine, register_rebuilder
-from isaac_utils.utils.drives import JointDrive, command_interfaces, joint_drives
+from isaac_utils.utils import standing
+from isaac_utils.utils.drives import JointDrive, command_interfaces, joint_drives, legged_drive_declared
 from isaac_utils.utils.initial_joints import initial_positions
 
 from . import release
@@ -66,6 +67,7 @@ class Control:
         position_commands_topic: str | None = None,
         effort_commands_topic: str | None = None,
         states_topic: str | None = None,
+        legged_commands_topic: str | None = None,
     ):
         self.prim_path: str = prim_path
         self.target_prim_path: str = target_prim_path
@@ -77,6 +79,7 @@ class Control:
         self.position_commands_topic: str = position_commands_topic if position_commands_topic is not None else f"{ns}/isaac/joint_commands_position"
         self.effort_commands_topic: str = effort_commands_topic if effort_commands_topic is not None else f"{ns}/isaac/joint_commands_effort"
         self.states_topic: str = states_topic if states_topic is not None else f"{ns}/isaac/joint_states"
+        self.legged_commands_topic: str = legged_commands_topic if legged_commands_topic is not None else f"{ns}/legged/command"
 
     def parse(self, robot_model: str) -> bool:
         """Mirror every ros2_control joint declared in the URDF into the
@@ -85,9 +88,12 @@ class Control:
         """
         del robot_model  # control plane is URDF-driven; controller types are decided in the CM
         joint_prims = self._joint_prims()
-        for joint_name, position in initial_positions(self.urdf_path).items():
+        positions = initial_positions(self.urdf_path)
+        for joint_name, position in positions.items():
             if (joint_prim := joint_prims.get(joint_name)) is not None:
                 _set_initial(joint_prim, position)
+        if legged_drive_declared(ET.parse(self.urdf_path).getroot()):
+            standing.register(self.target_prim_path, positions)
         return self._dispatch_bridge()
 
     def _joint_prims(self) -> dict[str, Usd.Prim]:
@@ -156,6 +162,7 @@ class Control:
             position_commands_topic=self.position_commands_topic,
             effort_commands_topic=self.effort_commands_topic,
             states_topic=self.states_topic,
+            legged_commands_topic=self.legged_commands_topic if legged_drive_declared(ET.parse(self.urdf_path).getroot()) else None,
         )
 
 
