@@ -44,6 +44,14 @@ synchronous replicator step instead.
 Isaac publishes `/clock` every `sim.dt.ros` of sim time, on the last frame of
 every step request, and at every pause. Render-only Isaac publishes no `/clock`.
 
+## Teleports
+
+A robot whose `<ros2_control>` joints declare an `initial_value` registers those
+joint positions in `isaac_utils/utils/standing.py` when its control graph is
+built. Every teleport of its articulation zeroes its velocities and restores those
+positions and their drive targets, so a legged robot lands standing. Deleting the
+robot forgets them.
+
 ## Removing robots
 
 Deleting a robot's prims, or an articulated object such as a door, invalidates the physics tensor simulation view that every articulation shares, and the first step on that view crashes PhysX. Before the first step after a stage edit, and when the sim resumes from a pause, the main loop flushes the edits to PhysX and, when the shared views went invalid, replaces them with new ones without reloading physics (`renew_physics_views` in `isaac_utils/graphs`), then rebuilds every graph with a tensor-backed node: the command bridge, and the joint state, IMU and contact readers. Those readers share one prim data reader, which replaces its own invalidated simulation view only when a view is created and frees the old views it still holds, so a reader graph left out of the rebuild crashes Isaac when it is deleted later. IMU and contact sensors come from `isaacsim.sensors.experimental.physics`. The deprecated `isaacsim.sensors.physics` is never enabled: its plugin reads every IMU through one rigid body view built at play, and deleting a robot with an IMU during play crashes the next physics step on that view.

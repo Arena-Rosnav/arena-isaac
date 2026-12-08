@@ -18,6 +18,7 @@ def topic_bridge(
     position_commands_topic: str,
     effort_commands_topic: str,
     states_topic: str,
+    legged_commands_topic: str | None = None,
 ) -> bool:
     """Action graph bridging an external ros2_control controller_manager to Isaac.
 
@@ -88,6 +89,21 @@ def topic_bridge(
         _wire_kind('position', joints_position, position_commands_topic, 'positionCommand')
     if joints_effort:
         _wire_kind('effort', joints_effort, effort_commands_topic, 'effortCommand')
+
+    def _wire_named(kind: str, topic: str) -> None:
+        subscriber = graph.node(f'ros2_subscribe_joint_state_{kind}', 'isaacsim.ros2.bridge.ROS2SubscribeJointState')
+        subscriber.attribute('topicName', topic)
+        tick.connect(tick_out, subscriber, 'execIn')
+
+        # runs once per received message, with the joints that message names
+        controller = graph.node(f'{kind}_articulation_controller', 'isaacsim.core.nodes.IsaacArticulationController')
+        subscriber.connect('execOut', controller, 'execIn')
+        get_target_prim.connect('prims', controller, 'targetPrim')
+        subscriber.connect('jointNames', controller, 'jointNames')
+        subscriber.connect('positionCommand', controller, 'positionCommand')
+
+    if legged_commands_topic is not None:
+        _wire_named('legged', legged_commands_topic)
 
     graph.load_extensions()
     return graph.execute(og.Controller())
