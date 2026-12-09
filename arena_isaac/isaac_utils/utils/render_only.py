@@ -1,0 +1,388 @@
+"""Render-only mode: physics moves nothing, pose packets on isaac/render/poses each render one frame, stamped with the packet's sim time."""
+
+from __future__ import annotations
+
+import collections
+import json
+import math
+import time
+import typing
+
+import numpy as np
+
+if typing.TYPE_CHECKING:
+    import rclpy.node
+    from builtin_interfaces.msg import Time
+    from geometry_msgs.msg import Quaternion, Vector3
+    from isaacsim import SimulationApp
+    from pxr import Sdf, Usd
+    from rclpy.publisher import Publisher
+    from tf2_msgs.msg import TFMessage
+
+    from isaac_utils.graphs.sensors.camera import SensorCamera
+
+ENABLED = False
+SYNC = False
+WRITE = 'fabric'
+WORLD = 'world'
+
+
+class _Camera(typing.NamedTuple):
+    prim_path: str
+    rgb: typing.Any
+    reference: typing.Any
+    topic: str
+    info_topic: str
+    frame: str
+    period: float
+    width: int
+    height: int
+    fx: float
+    fy: float
+
+
+_cameras: dict[str, _Camera] = {}
+_pending_cameras: list[tuple[SensorCamera, str]] = []
+
+
+def register_camera(sensor: SensorCamera, base_topic: str) -> None:
+    """Render `sensor` on every packet its period is due, published on its image and camera_info topics."""
+    _pending_cameras.append((sensor, base_topic))
+
+
+def _attach(sensor: SensorCamera, base_topic: str) -> _Camera | None:
+    import omni.replicator.core as rep
+
+    camera = sensor.camera
+    if camera is None or sensor.prim_path is None:
+        return None
+    render_product = camera._render_product_path
+    rgb = rep.AnnotatorRegistry.get_annotator('rgb')
+    rgb.attach([render_product])
+    reference = rep.AnnotatorRegistry.get_annotator('ReferenceTime')
+    reference.attach([render_product])
+    image_topic, info_topic = sensor._resolve_topics(base_topic)
+    width, height = sensor.config.image.width, sensor.config.image.height
+    focal = camera.get_focal_length()
+    fx = width * focal / camera.get_horizontal_aperture()
+    fy = height * focal / camera.get_vertical_aperture()
+    return _Camera(
+        prim_path=sensor.prim_path,
+        rgb=rgb,
+        reference=reference,
+        topic=image_topic,
+        info_topic=info_topic,
+        frame=f'{sensor.robot_base_frame}{sensor.optical_frame}',
+        period=1.0 / sensor.config.update_rate,
+        width=width,
+        height=height,
+        fx=fx,
+        fy=fy,
+    )
+
+
+def strip_physics(stage: Usd.Stage, root: Sdf.Path) -> int:
+    """Make everything at and below `root` visual only, returns how many physics schemas it switched off."""
+    from pxr import Usd, UsdPhysics
+
+    stripped = 0
+    for prim in Usd.PrimRange(stage.GetPrimAtPath(root)):
+        if prim.HasAPI(UsdPhysics.ArticulationRootAPI):
+            prim.RemoveAPI(UsdPhysics.ArticulationRootAPI)
+            stripped += 1
+        if prim.HasAPI(UsdPhysics.RigidBodyAPI) and UsdPhysics.RigidBodyAPI(prim).GetRigidBodyEnabledAttr().Get() is not False:
+            UsdPhysics.RigidBodyAPI(prim).CreateRigidBodyEnabledAttr().Set(False)
+            stripped += 1
+        if prim.HasAPI(UsdPhysics.CollisionAPI) and UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get() is not False:
+            UsdPhysics.CollisionAPI(prim).CreateCollisionEnabledAttr().Set(False)
+            stripped += 1
+        if prim.IsA(UsdPhysics.Joint) and UsdPhysics.Joint(prim).GetJointEnabledAttr().Get() is not False:
+            UsdPhysics.Joint(prim).CreateJointEnabledAttr().Set(False)
+            stripped += 1
+    return stripped
+
+
+class _Target(typing.NamedTuple):
+    usd_translate: typing.Any
+    usd_orient: typing.Any
+    double_t: bool
+    double_q: bool
+    fabric: typing.Any
+    offset: np.ndarray | None
+    parent_inv: np.ndarray
+    scale: np.ndarray
+
+
+def _matrix(t: Vector3, q: Quaternion) -> np.ndarray:
+    """Row-vector 4x4 of a translation and a unit quaternion, the USD convention."""
+    x, y, z, w = q.x, q.y, q.z, q.w
+    m = np.identity(4)
+    m[0, :3] = (1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w))
+    m[1, :3] = (2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w))
+    m[2, :3] = (2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y))
+    m[3, :3] = (t.x, t.y, t.z)
+    return m
+
+
+class Mirror:
+    """Applies pose packets, renders, and publishes each finished camera frame with the stamp of the packet it shows."""
+
+    def __init__(self, node: rclpy.node.Node) -> None:
+        import omni.timeline
+        import omni.usd
+        import usdrt
+        from pxr import Tf, Usd
+        from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+        from sensor_msgs.msg import CameraInfo, Image
+        from std_msgs.msg import String
+        from tf2_msgs.msg import TFMessage
+
+        self._node = node
+        self._image_type = Image
+        self._info_type = CameraInfo
+        self._string_type = String
+        self._stage = omni.usd.get_context().get_stage()
+        self._rt_stage = usdrt.Usd.Stage.Attach(omni.usd.get_context().get_stage_id())
+        self._usdrt = usdrt
+        self._timeline = omni.timeline.get_timeline_interface()
+        self._packets: collections.deque[TFMessage] = collections.deque()
+        node.create_subscription(TFMessage, 'isaac/render/poses', self._on_packet, QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
+        self._manifest = node.create_publisher(String, 'isaac/render/cameras', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self._stats = node.create_publisher(String, 'isaac/render/stats', 100)
+        self._publishers: dict[str, Publisher] = {}
+        self._targets: dict[tuple[str, str], _Target | None] = {}
+        self._shown: Time | None = None
+        self._updates: collections.deque[tuple[float, float, Time]] = collections.deque(maxlen=256)
+        self._next_due: dict[str, float] = {}
+        self._last_stamp: float | None = None
+        self._resynced: set[Sdf.Path] = set()
+        self._notice = Tf.Notice.Register(Usd.Notice.ObjectsChanged, self._on_changed, self._stage)
+        self._published_manifest: list[dict[str, object]] | None = None
+        self._reference = -1.0
+
+    def _on_packet(self, packet: TFMessage) -> None:
+        self._packets.append(packet)
+
+    def _on_changed(self, notice: Usd.Notice.ObjectsChanged, _sender: Usd.Stage) -> None:
+        self._resynced.update(notice.GetResyncedPaths())
+
+    def _visual_only(self) -> None:
+        if not self._resynced:
+            return
+        paths, self._resynced = self._resynced, set()
+        for path in paths:
+            if self._stage.GetPrimAtPath(path).IsValid():
+                strip_physics(self._stage, path)
+        self._resynced.clear()
+        self._targets.clear()
+
+    def _sync_cameras(self) -> None:
+        while _pending_cameras:
+            sensor, base_topic = _pending_cameras.pop()
+            camera = _attach(sensor, base_topic)
+            if camera is not None:
+                _cameras[camera.prim_path] = camera
+        for path in [path for path in _cameras if not self._stage.GetPrimAtPath(path).IsValid()]:
+            del _cameras[path]
+        manifest = [{'topic': c.topic, 'info_topic': c.info_topic, 'period': c.period, 'depth': 1 if SYNC else 2} for c in _cameras.values()]
+        if manifest != self._published_manifest:
+            self._published_manifest = manifest
+            self._manifest.publish(self._string_type(data=json.dumps(manifest)))
+
+    def pending(self) -> bool:
+        return bool(self._packets)
+
+    def _resolve(self, parent: str, child: str) -> _Target | None:
+        from pxr import UsdGeom
+
+        from isaac_utils.graphs.sensors import resolve_link_prim
+        from isaac_utils.utils import geom
+        from isaac_utils.utils.path import world_path
+
+        offset = None
+        if parent == WORLD:
+            path = geom._normalize_prim_path(world_path(child))
+            with geom._robot_articulation_registry_lock:
+                root_offset = geom._robot_root_offsets.get(path)
+            if root_offset is not None:
+                offset = np.array(root_offset)
+            path = geom._resolve_robot(path)
+        else:
+            path = resolve_link_prim(world_path(parent), child)
+        prim = self._stage.GetPrimAtPath(path)
+        if not prim.IsValid():
+            return None
+        xf = UsdGeom.Xformable(prim)
+        ops = {op.GetOpType(): op for op in xf.GetOrderedXformOps()}
+        scale = ops.get(UsdGeom.XformOp.TypeScale)
+        scale_value = scale.Get() if scale is not None else None
+        if UsdGeom.XformOp.TypeTranslate not in ops or UsdGeom.XformOp.TypeOrient not in ops or len(ops) > 3:
+            xf.ClearXformOpOrder()
+            xf.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble)
+            xf.AddOrientOp(UsdGeom.XformOp.PrecisionDouble)
+            if scale_value is not None:
+                xf.AddScaleOp(UsdGeom.XformOp.PrecisionDouble).Set(scale_value)
+            ops = {op.GetOpType(): op for op in xf.GetOrderedXformOps()}
+        parent_world = np.array(UsdGeom.XformCache().GetLocalToWorldTransform(prim.GetParent())) if parent == WORLD else np.identity(4)
+        rt_prim = self._rt_stage.GetPrimAtPath(str(path))
+        fabric = rt_prim.CreateAttribute('omni:fabric:localMatrix', self._usdrt.Sdf.ValueTypeNames.Matrix4d, True) if rt_prim.IsValid() else None
+        translate, orient = ops[UsdGeom.XformOp.TypeTranslate], ops[UsdGeom.XformOp.TypeOrient]
+        return _Target(
+            translate.GetAttr(),
+            orient.GetAttr(),
+            translate.GetPrecision() == UsdGeom.XformOp.PrecisionDouble,
+            orient.GetPrecision() == UsdGeom.XformOp.PrecisionDouble,
+            fabric,
+            offset,
+            np.linalg.inv(parent_world),
+            np.diag([*(scale_value if scale_value is not None else (1.0, 1.0, 1.0)), 1.0]),
+        )
+
+    def _target(self, parent: str, child: str) -> _Target | None:
+        key = (parent, child)
+        if key not in self._targets:
+            self._targets[key] = self._resolve(parent, child)
+        return self._targets[key]
+
+    def _apply(self, packet: TFMessage) -> int:
+        from pxr import Gf, Sdf
+
+        usdrt = self._usdrt
+        written = 0
+        with Sdf.ChangeBlock():
+            for transform in packet.transforms:
+                target = self._target(transform.header.frame_id, transform.child_frame_id)
+                if target is None:
+                    continue
+                m = _matrix(transform.transform.translation, transform.transform.rotation)
+                if target.offset is not None:
+                    m = target.offset @ m
+                local = m @ target.parent_inv
+                if WRITE == 'fabric' and target.fabric is not None:
+                    target.fabric.Set(usdrt.Gf.Matrix4d(*(target.scale @ local).flatten().tolist()))
+                else:
+                    gf = Gf.Matrix4d(*local.flatten().tolist())
+                    translation = gf.ExtractTranslation()
+                    quat = gf.ExtractRotationQuat().GetNormalized()
+                    target.usd_translate.Set(Gf.Vec3d(translation) if target.double_t else Gf.Vec3f(translation))
+                    target.usd_orient.Set(Gf.Quatd(quat.GetReal(), quat.GetImaginary()) if target.double_q else Gf.Quatf(quat.GetReal(), Gf.Vec3f(quat.GetImaginary())))
+                written += 1
+        return written
+
+    def _update(self, app: SimulationApp) -> None:
+        """One rendered update, remembering the timeline interval it covered and the packet the stage showed."""
+        before = self._timeline.get_current_time()
+        if SYNC:
+            import omni.replicator.core as rep
+
+            rep.orchestrator.step(rt_subframes=1, pause_timeline=False, delta_time=0.0)
+        else:
+            app.update()
+        if self._shown is not None:
+            self._updates.append((before, self._timeline.get_current_time(), self._shown))
+
+    def _shown_at(self, reference: float) -> Time | None:
+        """The packet the stage showed during the update whose timeline interval holds `reference`."""
+        for before, after, stamp in reversed(self._updates):
+            if before - 1e-6 <= reference <= after + 1e-6:
+                return stamp
+        return None
+
+    def _publish_ready(self) -> int:
+        published = 0
+        for camera in list(_cameras.values()):
+            reference = camera.reference.get_data()
+            if not isinstance(reference, dict) or not reference.get('referenceTimeDenominator'):
+                continue
+            seconds = float(reference['referenceTimeNumerator']) / float(reference['referenceTimeDenominator'])
+            self._reference = seconds
+            stamp = self._shown_at(seconds)
+            if stamp is None:
+                continue
+            now = stamp.sec + stamp.nanosec * 1e-9
+            if now < self._next_due.get(camera.prim_path, -math.inf) - camera.period / 2:
+                continue
+            data = camera.rgb.get_data()
+            if not isinstance(data, np.ndarray) or data.size == 0:
+                continue
+            self._next_due[camera.prim_path] = now + camera.period
+            self._send(camera, stamp, data)
+            published += 1
+        return published
+
+    def _publisher(self, msg_type: type, topic: str) -> Publisher:
+        publisher = self._publishers.get(topic)
+        if publisher is None:
+            publisher = self._publishers[topic] = self._node.create_publisher(msg_type, topic, 10)
+        return publisher
+
+    def _send(self, camera: _Camera, stamp: Time, data: np.ndarray) -> None:
+        rgb = np.ascontiguousarray(data[:, :, :3])
+        image = self._image_type()
+        image.header.stamp = stamp
+        image.header.frame_id = camera.frame
+        image.height, image.width = rgb.shape[0], rgb.shape[1]
+        image.encoding = 'rgb8'
+        image.step = rgb.shape[1] * 3
+        image.data = rgb.tobytes()
+        self._publisher(self._image_type, camera.topic).publish(image)
+        info = self._info_type()
+        info.header = image.header
+        info.width, info.height = camera.width, camera.height
+        info.distortion_model = 'plumb_bob'
+        info.d = [0.0] * 5
+        cx, cy = camera.width / 2.0, camera.height / 2.0
+        info.k = [camera.fx, 0.0, cx, 0.0, camera.fy, cy, 0.0, 0.0, 1.0]
+        info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        info.p = [camera.fx, 0.0, cx, 0.0, 0.0, camera.fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0]
+        self._publisher(self._info_type, camera.info_topic).publish(info)
+
+    def idle(self, app: SimulationApp) -> float:
+        self._visual_only()
+        self._sync_cameras()
+        self._update(app)
+        self._publish_ready()
+        return 0.005 if self._shown is not None else 0.05
+
+    def render(self, app: SimulationApp) -> None:
+        from peds import runtime as pedestrian_runtime
+
+        packet = self._packets.popleft()
+        first = next(iter(packet.transforms), None)
+        if first is None:
+            return
+        stamp = first.header.stamp
+        now = stamp.sec + stamp.nanosec * 1e-9
+        self._visual_only()
+        self._sync_cameras()
+        t0 = time.perf_counter()
+        written = self._apply(packet)
+        t1 = time.perf_counter()
+        if self._last_stamp is not None and now > self._last_stamp:
+            pedestrian_runtime.tick_at(now, now - self._last_stamp)
+        self._last_stamp = now
+        t2 = time.perf_counter()
+        self._shown = stamp
+        self._update(app)
+        t3 = time.perf_counter()
+        published = self._publish_ready()
+        t4 = time.perf_counter()
+        self._stats.publish(
+            self._string_type(
+                data=json.dumps(
+                    {
+                        'stamp': now,
+                        'prims': written,
+                        'cameras': published,
+                        'queued': len(self._packets),
+                        'reference': self._reference,
+                        'timeline': self._timeline.get_current_time(),
+                        'apply_ms': (t1 - t0) * 1e3,
+                        'peds_ms': (t2 - t1) * 1e3,
+                        'render_ms': (t3 - t2) * 1e3,
+                        'publish_ms': (t4 - t3) * 1e3,
+                        'wall': time.time(),
+                    }
+                )
+            )
+        )

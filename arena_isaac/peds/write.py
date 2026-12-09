@@ -114,22 +114,8 @@ class UsdrtSkelWriter(_RootWriter):
         if handle is None:
             return
         usdrt = self._usdrt
-        rotations, translations = pose.rotations, pose.translations
-        joints = rotations.shape[0]
-        handle[0].Set(
-            usdrt.Vt.QuatfArray(
-                [
-                    usdrt.Gf.Quatf(
-                        float(rotations[j, 3]),
-                        float(rotations[j, 0]),
-                        float(rotations[j, 1]),
-                        float(rotations[j, 2]),
-                    )
-                    for j in range(joints)
-                ]
-            )
-        )
-        handle[1].Set(usdrt.Vt.Vec3fArray([usdrt.Gf.Vec3f(float(translations[j, 0]), float(translations[j, 1]), float(translations[j, 2])) for j in range(joints)]))
+        handle[0].Set(usdrt.Vt.QuatfArray(np.ascontiguousarray(pose.rotations, dtype=np.float32)))
+        handle[1].Set(usdrt.Vt.Vec3fArray(np.ascontiguousarray(pose.translations, dtype=np.float32)))
 
     def _handle(self, ped: Ped) -> tuple[Any, Any] | None:
         cached = self._handles.get(ped.sim_path)

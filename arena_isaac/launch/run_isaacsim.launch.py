@@ -29,6 +29,27 @@ def generate_launch_description():
         description='Physics engine of Isaac Sim.',
     )
 
+    render_only = LaunchArgument(
+        name='render_only',
+        default_value='false',
+        choices=['true', 'false'],
+        description='Run as the renderer of another simulator: no physics, cameras render the pose packets on isaac/render/poses.',
+    )
+
+    render_sync = LaunchArgument(
+        name='render_sync',
+        default_value='false',
+        choices=['true', 'false'],
+        description='Render only: wait for each frame before the next packet instead of pipelining two frames.',
+    )
+
+    render_write = LaunchArgument(
+        name='render_write',
+        default_value='fabric',
+        choices=['fabric', 'usd'],
+        description='Render only: where pose packets are written.',
+    )
+
     viewport = {
         key: LaunchArgument(name=f'viewport.{key}', default_value=default, description=description)
         for key, default, description in (
@@ -56,6 +77,9 @@ def generate_launch_description():
                 '--log-level', logger.substitution,
                 '--headless', headless.substitution,
                 ['physics:=', physics.substitution],
+                ['render_only:=', render_only.substitution],
+                ['render_sync:=', render_sync.substitution],
+                ['render_write:=', render_write.substitution],
                 *([f'viewport.{key}:=', arg.substitution] for key, arg in viewport.items()),
             ],
             output='screen',

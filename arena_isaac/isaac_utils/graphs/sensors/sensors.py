@@ -2,6 +2,7 @@ import xml.etree.ElementTree as ET
 
 import carb
 
+from isaac_utils.utils import render_only
 from isaac_utils.utils.geom import Rotation, Translation
 
 from . import SensorBase
@@ -73,6 +74,9 @@ class Sensors:
     def _spawn_sensor(self, sensor: ET.Element, sensor_type: str, sensor_name: str, reference: str, links: set[str]) -> SensorBase | None:
         """Build, simulate and publish one URDF sensor, None when the type is unsupported."""
 
+        if render_only.ENABLED and sensor_type != 'camera':
+            return None
+
         pose = list(map(float, sensor.findtext('./pose', '0 0 0 0 0 0').split(' ')))
         translation = Translation.parse(pose[:3])
         rotation = Rotation.parse(pose[3:])
@@ -135,5 +139,8 @@ class Sensors:
             return None
 
         created.simulate(self.prim_path)
+        if render_only.ENABLED and isinstance(created, SensorCamera):
+            render_only.register_camera(created, self.robot_base_topic)
+            return created
         created.publish(self.robot_base_topic)
         return created

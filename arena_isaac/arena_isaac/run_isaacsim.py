@@ -44,6 +44,7 @@ CONFIG = {
     "extra_args": [f"--/exts/omni.services.transport.server.http/port={8011 + int(os.environ.get('ROS_DOMAIN_ID', '0'))}"],
 }
 PHYSICS_ENGINE = _arg_str("--physics", "physx")
+RENDER_ONLY = _arg_bool("--render_only", False)
 if PHYSICS_ENGINE not in ("physx", "newton"):
     raise ValueError(f"unknown physics engine: {PHYSICS_ENGINE}")
 VIEWPORT_ARGS = {
@@ -177,7 +178,7 @@ from arena_isaac.services import services, subscriptions
 from isaac_utils.graphs import rebuild_graphs, renew_physics_views, set_exchange_step
 from isaac_utils.graphs.control import release
 from isaac_utils.graphs.time import PublishTime
-from isaac_utils.utils import loop_rates, weld
+from isaac_utils.utils import loop_rates, render_only, weld
 from isaac_utils.utils.material import Material, PhysicsParams
 from isaac_utils.utils.path import world_path
 
@@ -503,11 +504,43 @@ def _physics_tick(dt: float) -> None:
     weld.tick()
 
 
+def _run_deferred() -> None:
+    for _ in range(run_after_tick_queue.qsize()):
+        try:
+            deferred_action = run_after_tick_queue.get_nowait()
+        except queue.Empty:
+            break
+        try:
+            deferred_action()
+        except Exception as e:
+            carb.log_error(f"Deferred action failed: {e}\n{traceback.format_exc()}")
+
+
+def _render_loop(controller: IsaacController) -> None:
+    mirror = render_only.Mirror(controller)
+    idle_at = 0.0
+    idle_period = 0.05
+    while simulation_app.is_running():
+        controller.drain(64)
+        if mirror.pending():
+            mirror.render(simulation_app)
+            _run_deferred()
+        elif time.monotonic() - idle_at > idle_period:
+            idle_period = mirror.idle(simulation_app)
+            _run_deferred()
+            idle_at = time.monotonic()
+        else:
+            time.sleep(0.001)
+
+
 def main(args: list[str] | None = None):
     """
     Main function to initialize the simulation, create the ROS 2 node,
     and run the simulation loop.
     """
+    render_only.ENABLED = RENDER_ONLY
+    render_only.SYNC = _arg_bool("--render_sync", False)
+    render_only.WRITE = _arg_str("--render_write", "fabric")
 
     sim = SimulationContext()
 
@@ -522,7 +555,8 @@ def main(args: list[str] | None = None):
     for subscription in subscriptions:
         subscription.create(controller, qos_profile=QoSProfile(depth=10))
 
-    PublishTime('/World/publish_time')
+    if not RENDER_ONLY:
+        PublishTime('/World/publish_time')
     world.reset()
     if PHYSICS_ENGINE == "newton":
         # the solver consumes the extension cfg at first play, before the resume path
@@ -548,6 +582,23 @@ def main(args: list[str] | None = None):
 
     # hard reset once
     omni.timeline.get_timeline_interface().stop()
+
+    if RENDER_ONLY:
+        pedestrian_runtime.set_substeps_per_frame(1)
+        world.remove_physics_callback('arena/tick')
+        world.play()
+        try:
+            _render_loop(controller)
+        except KeyboardInterrupt:
+            pass
+        except Exception:
+            traceback.print_exc(file=sys.stdout)
+            sys.stdout.flush()
+        finally:
+            controller.destroy_node()
+            rclpy.shutdown()
+            simulation_app.close()
+        return
 
     # mainloop
     was_playing: bool = False
@@ -638,17 +689,7 @@ def main(args: list[str] | None = None):
                 controller.repeat_clock()
 
             if stepped_this_iteration:
-                pending_actions = run_after_tick_queue.qsize()
-                for _ in range(pending_actions):
-                    try:
-                        deferred_action = run_after_tick_queue.get_nowait()
-                    except queue.Empty:
-                        break
-
-                    try:
-                        deferred_action()
-                    except Exception as e:
-                        carb.log_error(f"Deferred action failed: {e}\n{traceback.format_exc()}")
+                _run_deferred()
 
     except KeyboardInterrupt:
         controller.get_logger().info('Received KeyboardInterrupt, shutting down.')

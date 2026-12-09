@@ -16,7 +16,7 @@ import isaac_utils.graphs.odom as odom
 import isaac_utils.graphs.sensors.sensors as sensors
 from isaac_utils.graphs import control, physics_engine
 from isaac_utils.managers import entity_lifecycle
-from isaac_utils.utils import frames, geom
+from isaac_utils.utils import frames, geom, render_only
 from isaac_utils.utils.colliders import uninstance_colliders
 from isaac_utils.utils.drives import command_interfaces, strip_dynamics_damping
 from isaac_utils.utils.inertials import prune_inertials
@@ -299,6 +299,8 @@ def spawn_urdf(request: SpawnUrdf.Request) -> str:
     stage = omni.usd.get_context().get_stage()
     stage.GetPrimAtPath(prim_path).GetVariantSet("Physics").SetVariantSelection("physics" if physics_engine() == "newton" else "physx")
     uninstance_colliders(stage.GetPrimAtPath(prim_path))
+    if render_only.ENABLED:
+        render_only.strip_physics(stage, Sdf.Path(prim_path))
 
     if roller_joints and physics_engine() == "newton":
         roller_links = {name.removesuffix('_joint') for name in roller_joints}
@@ -357,7 +359,7 @@ def spawn_urdf(request: SpawnUrdf.Request) -> str:
         else:
             manifest.graph_paths.append(joint_states_graph_path)
 
-    if request.cmd_vel_topic:
+    if request.cmd_vel_topic and not render_only.ENABLED:
         if not control.Control(
             prim_path=prim_path,
             target_prim_path=articulation_path,
