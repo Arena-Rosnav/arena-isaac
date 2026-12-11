@@ -1,4 +1,4 @@
-"""Standing poses a teleport restores, for robots whose served URDF declares a legged policy drive."""
+"""Joint positions a teleport restores, for robots whose ros2_control joints declare an initial_value."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def unregister(articulation_path: str) -> None:
 
 
 def pose(articulation_path: str) -> dict[str, float] | None:
-    """Joint positions a teleport of this articulation restores, None for a robot without a legged drive."""
+    """Joint positions a teleport of this articulation restores, None for a robot without initial positions."""
     with _lock:
         positions = _poses.get(_key(articulation_path))
         return None if positions is None else dict(positions)
