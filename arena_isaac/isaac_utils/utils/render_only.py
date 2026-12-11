@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import json
+import math
 import time
 import typing
 
@@ -16,16 +17,18 @@ if typing.TYPE_CHECKING:
     from isaacsim import SimulationApp
     from pxr import Sdf, Usd
     from rclpy.publisher import Publisher
-    from sensor_msgs.msg import Image, PointCloud2
+    from sensor_msgs.msg import Image, LaserScan, PointCloud2
     from tf2_msgs.msg import TFMessage
 
     from isaac_utils.graphs.sensors.camera import CameraTopics, SensorCamera
+    from isaac_utils.graphs.sensors.lidar import SensorLidar
 
 ENABLED = False
 SYNC = False
 WRITE = 'fabric'
 WORLD = 'world'
-SENSOR_TYPES = frozenset({'camera', 'depth_camera', 'rgbd_camera'})
+SENSOR_TYPES = frozenset({'camera', 'depth_camera', 'rgbd_camera', 'gpu_lidar'})
+RETURNS_PER_BEAM = 64
 
 
 class _Camera(typing.NamedTuple):
@@ -42,8 +45,77 @@ class _Camera(typing.NamedTuple):
     fy: float
 
 
+class _Lidar(typing.NamedTuple):
+    prim_path: str
+    output: typing.Any
+    scan_topic: str
+    points_topic: str
+    frame: str
+    period: float
+    angle_min: float
+    angle_max: float
+    samples: int
+    range_min: float
+    range_max: float
+
+
 _cameras: dict[str, _Camera] = {}
 _pending_cameras: list[tuple[SensorCamera, str]] = []
+_lidars: dict[str, _Lidar] = {}
+_pending_lidars: list[tuple[SensorLidar, str]] = []
+
+
+def register_lidar(sensor: SensorLidar, base_topic: str) -> None:
+    """Publish every scan `sensor` finishes as a LaserScan stamped with the packet it shows."""
+    _pending_lidars.append((sensor, base_topic))
+
+
+def _attach_lidar(sensor: SensorLidar, base_topic: str) -> _Lidar | None:
+    if sensor.prim_path_scan is None:
+        return None
+    output = sensor.scan_output()
+    if output is None:
+        return None
+    scan_topic, points_topic = sensor.topics(base_topic)
+    config = sensor.config
+    return _Lidar(
+        prim_path=sensor.prim_path_scan,
+        output=output,
+        scan_topic=scan_topic,
+        points_topic=points_topic,
+        frame=sensor.frame_id,
+        period=1.0 / sensor.scan_rate,
+        angle_min=config.horizontal.min_angle,
+        angle_max=config.horizontal.max_angle,
+        samples=config.horizontal.samples,
+        range_min=config.range.min,
+        range_max=config.range.max,
+    )
+
+
+def scan_ranges(azimuth: np.ndarray, elevation: np.ndarray, distance: np.ndarray, lidar: _Lidar) -> np.ndarray:
+    """Median of up to RETURNS_PER_BEAM scan plane returns per beam of linspace(angle_min, angle_max, samples), inf where none, -inf below range_min."""
+    ranges = np.full(lidar.samples, np.inf, dtype=np.float32)
+    if distance.size == 0:
+        return ranges
+    stride = max(1, distance.size // (lidar.samples * RETURNS_PER_BEAM))
+    azimuth, elevation, distance = azimuth[::stride], elevation[::stride], distance[::stride]
+    plane = elevation[np.argmin(np.abs(elevation))]
+    step = math.degrees(lidar.angle_max - lidar.angle_min) / max(lidar.samples - 1, 1)
+    position = (azimuth - math.degrees(lidar.angle_min)) / step
+    nearest = np.rint(position)
+    keep = (np.abs(elevation - plane) < 0.05) & (nearest >= 0) & (nearest < lidar.samples)
+    beam, planar = nearest[keep].astype(np.int64), distance[keep] * np.cos(np.radians(elevation[keep]))
+    if beam.size == 0:
+        return ranges
+    order = np.lexsort((planar, beam))
+    beam, planar = beam[order], planar[order]
+    starts = np.flatnonzero(np.r_[True, beam[1:] != beam[:-1]])
+    counts = np.diff(np.r_[starts, beam.size])
+    ranges[beam[starts]] = planar[starts + counts // 2]
+    ranges[ranges < lidar.range_min] = -np.inf
+    ranges[ranges > lidar.range_max] = np.inf
+    return ranges
 
 
 def register_camera(sensor: SensorCamera, base_topic: str) -> None:
@@ -147,7 +219,7 @@ class Mirror:
         import usdrt
         from pxr import Tf, Usd
         from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-        from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
+        from sensor_msgs.msg import CameraInfo, Image, LaserScan, PointCloud2, PointField
         from std_msgs.msg import String
         from tf2_msgs.msg import TFMessage
 
@@ -176,6 +248,8 @@ class Mirror:
         self._notice = Tf.Notice.Register(Usd.Notice.ObjectsChanged, self._on_changed, self._stage)
         self._published_manifest: list[dict[str, object]] | None = None
         self._reference = -1.0
+        self._scan_type = LaserScan
+        self._scan_frames: dict[str, tuple[int, int, int]] = {}
 
     def _on_packet(self, packet: TFMessage) -> None:
         self._packets.append(packet)
@@ -199,9 +273,18 @@ class Mirror:
             camera = _attach(sensor, base_topic)
             if camera is not None:
                 _cameras[camera.prim_path] = camera
+        while _pending_lidars:
+            sensor, base_topic = _pending_lidars.pop()
+            lidar = _attach_lidar(sensor, base_topic)
+            if lidar is not None:
+                _lidars[lidar.prim_path] = lidar
         for path in [path for path in _cameras if not self._stage.GetPrimAtPath(path).IsValid()]:
             del _cameras[path]
-        manifest = [{'topic': c.topics.image or c.topics.depth, 'info_topic': c.topics.info, 'period': c.period, 'depth': 1 if SYNC else 2} for c in _cameras.values()]
+        for path in [path for path in _lidars if not self._stage.GetPrimAtPath(path).IsValid()]:
+            del _lidars[path]
+            self._scan_frames.pop(path, None)
+        manifest: list[dict[str, object]] = [{'topic': c.topics.image or c.topics.depth, 'info_topic': c.topics.info, 'period': c.period, 'depth': 1 if SYNC else 2} for c in _cameras.values()]
+        manifest += [{'topic': lidar.scan_topic, 'type': 'sensor_msgs/msg/LaserScan', 'period': lidar.period, 'depth': 2} for lidar in _lidars.values()]
         if manifest != self._published_manifest:
             self._published_manifest = manifest
             self._manifest.publish(self._string_type(data=json.dumps(manifest)))
@@ -328,6 +411,57 @@ class Mirror:
             published += 1
         return published
 
+    def _publish_scans(self, stamp: Time) -> int:
+        from isaacsim.sensors.experimental.rtx import generic_model_output, parse_generic_model_output_data
+
+        published = 0
+        for lidar in list(_lidars.values()):
+            data, _ = lidar.output.get_data('generic-model-output')
+            if data is None:
+                continue
+            gmo = parse_generic_model_output_data(data)
+            if gmo.magicNumber != generic_model_output.getMagicNumberGMO():
+                continue
+            frame = (int(gmo.frameId), stamp.sec, stamp.nanosec)
+            last = self._scan_frames.get(lidar.prim_path)
+            if last is not None and (last[0] == frame[0] or last[1:] == frame[1:]):
+                continue
+            self._scan_frames[lidar.prim_path] = frame
+            count = int(gmo.numElements)
+            azimuth, elevation, distance = (np.asarray(values, dtype=np.float64)[:count] for values in (gmo.x, gmo.y, gmo.z))
+            ranges = scan_ranges(azimuth, elevation, distance, lidar)
+            self._publisher(self._scan_type, lidar.scan_topic).publish(self._scan(lidar, stamp, ranges))
+            if (publisher := self._publisher(self._cloud_type, lidar.points_topic)).get_subscription_count():
+                publisher.publish(self._lidar_cloud(lidar, stamp, ranges))
+            published += 1
+        return published
+
+    def _scan(self, lidar: _Lidar, stamp: Time, ranges: np.ndarray) -> LaserScan:
+        scan = self._scan_type()
+        scan.header.stamp = stamp
+        scan.header.frame_id = lidar.frame
+        scan.angle_min, scan.angle_max = lidar.angle_min, lidar.angle_max
+        scan.angle_increment = (lidar.angle_max - lidar.angle_min) / max(lidar.samples - 1, 1)
+        scan.scan_time = lidar.period
+        scan.range_min, scan.range_max = lidar.range_min, lidar.range_max
+        scan.ranges = ranges.tolist()
+        return scan
+
+    def _lidar_cloud(self, lidar: _Lidar, stamp: Time, ranges: np.ndarray) -> PointCloud2:
+        angles = np.linspace(lidar.angle_min, lidar.angle_max, lidar.samples)
+        hit = np.isfinite(ranges)
+        xyz = np.stack((ranges[hit] * np.cos(angles[hit]), ranges[hit] * np.sin(angles[hit]), np.zeros(hit.sum())), axis=-1).astype(np.float32)
+        cloud = self._cloud_type()
+        cloud.header.stamp = stamp
+        cloud.header.frame_id = lidar.frame
+        cloud.height, cloud.width = 1, len(xyz)
+        cloud.fields = self._cloud_fields
+        cloud.point_step = 12
+        cloud.row_step = 12 * len(xyz)
+        cloud.data = xyz.tobytes()
+        cloud.is_dense = True
+        return cloud
+
     def _publisher(self, msg_type: type, topic: str) -> Publisher:
         publisher = self._publishers.get(topic)
         if publisher is None:
@@ -384,6 +518,8 @@ class Mirror:
         self._sync_cameras()
         self._update(app)
         self._publish_ready()
+        if self._shown is not None:
+            self._publish_scans(self._shown)
         return 0.005 if self._shown is not None else 0.05
 
     def render(self, app: SimulationApp) -> None:
@@ -409,6 +545,7 @@ class Mirror:
         self._update(app)
         t3 = time.perf_counter()
         published = self._publish_ready()
+        scans = self._publish_scans(stamp)
         t4 = time.perf_counter()
         self._stats.publish(
             self._string_type(
@@ -417,6 +554,7 @@ class Mirror:
                         'stamp': now,
                         'prims': written,
                         'cameras': published,
+                        'scans': scans,
                         'queued': len(self._packets),
                         'reference': self._reference,
                         'timeline': self._timeline.get_current_time(),

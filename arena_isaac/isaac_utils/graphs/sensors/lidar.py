@@ -245,6 +245,29 @@ class SensorLidar(SensorBase):
     def destroy(self) -> None:
         self._sensors.clear()
 
+    @property
+    def frame_id(self) -> str:
+        return f'{self.robot_base_frame}{self.parent_frame}'
+
+    def topics(self, base_topic: str) -> tuple[str, str]:
+        """(LaserScan topic, PointCloud2 topic) under `base_topic`."""
+        outputs = output_topics('gpu_lidar', self.config.topic)
+        assert outputs is not None
+        return join_topic(base_topic, outputs['laserscan']), join_topic(base_topic, outputs['pointcloud'])
+
+    def scan_output(self) -> LidarSensor | None:
+        """The scan lidar's raw returns, None when it was not simulated."""
+        if self._scan_lidar is None:
+            return None
+        sensor = LidarSensor(self._scan_lidar, annotators=['generic-model-output'])
+        self._sensors.append(sensor)
+        return sensor
+
+    @property
+    def scan_rate(self) -> float:
+        assert self._scan_lidar is not None
+        return float(prim_utils.get_prim_at_path(self._scan_lidar.paths[0]).GetAttribute('omni:sensor:Core:scanRateBaseHz').Get())
+
     def publish(self, base_topic: str) -> bool:
         """
         Publishes the lidar sensor to ros2.
@@ -257,11 +280,8 @@ class SensorLidar(SensorBase):
             return False
 
         assert self._points_lidar is not None and self._scan_lidar is not None
-        outputs = output_topics('gpu_lidar', self.config.topic)
-        assert outputs is not None
-        scan_topic = join_topic(base_topic, outputs['laserscan'])
-        points_topic = join_topic(base_topic, outputs['pointcloud'])
-        frame_id = f'{self.robot_base_frame}{self.parent_frame}'
+        scan_topic, points_topic = self.topics(base_topic)
+        frame_id = self.frame_id
 
         points_ok = True
         try:

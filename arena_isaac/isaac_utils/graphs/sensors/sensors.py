@@ -142,5 +142,8 @@ class Sensors:
         if render_only.ENABLED and isinstance(created, SensorCamera):
             render_only.register_camera(created, self.robot_base_topic)
             return created
+        if render_only.ENABLED and isinstance(created, SensorLidar):
+            render_only.register_lidar(created, self.robot_base_topic)
+            return created
         created.publish(self.robot_base_topic)
         return created
