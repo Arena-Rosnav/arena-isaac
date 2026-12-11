@@ -469,8 +469,8 @@ class IsaacController(rclpy.node.Node):
             return
         self._clock_repeated = now
         self._clock_tick = math.floor(self._last_clock / loop_rates.ros_dt + 1e-4)
-        sec = int(self._last_clock)
-        self._clock_pub.publish(Clock(clock=TimeMsg(sec=sec, nanosec=int(round((self._last_clock - sec) * 1e9)))))
+        sec, nanosec = divmod(round(self._last_clock * 1e9), 1_000_000_000)
+        self._clock_pub.publish(Clock(clock=TimeMsg(sec=sec, nanosec=nanosec)))
 
     def consume_step(self) -> None:
         """Decrement pending steps after a gated frame steps. No-op while free-running."""
