@@ -14,6 +14,7 @@ from isaacsim.core.utils.rotations import euler_angles_to_quat, quat_to_euler_an
 from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 from isaac_utils.graphs import physics_engine
+from isaac_utils.utils import render_only
 from isaac_utils.utils.prim import resolve_paths, resolve_prim
 
 _robot_articulation_registry: dict[str, str] = {}
@@ -294,7 +295,7 @@ def move(
                 carb.log_warn(f"arena: newton physics-view teleport at {prim_path} failed")
     else:
         view = physics_view()
-        write(XformPrim(prim_path))
+        write(XformPrim(prim_path, reset_xform_op_properties=render_only.ENABLED))
         if view is not None:
             try:
                 write(view)

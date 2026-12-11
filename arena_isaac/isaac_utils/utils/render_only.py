@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import collections
 import json
-import math
 import time
 import typing
 
@@ -17,22 +16,24 @@ if typing.TYPE_CHECKING:
     from isaacsim import SimulationApp
     from pxr import Sdf, Usd
     from rclpy.publisher import Publisher
+    from sensor_msgs.msg import Image, PointCloud2
     from tf2_msgs.msg import TFMessage
 
-    from isaac_utils.graphs.sensors.camera import SensorCamera
+    from isaac_utils.graphs.sensors.camera import CameraTopics, SensorCamera
 
 ENABLED = False
 SYNC = False
 WRITE = 'fabric'
 WORLD = 'world'
+SENSOR_TYPES = frozenset({'camera', 'depth_camera', 'rgbd_camera'})
 
 
 class _Camera(typing.NamedTuple):
     prim_path: str
     rgb: typing.Any
+    depth: typing.Any
     reference: typing.Any
-    topic: str
-    info_topic: str
+    topics: CameraTopics
     frame: str
     period: float
     width: int
@@ -57,11 +58,16 @@ def _attach(sensor: SensorCamera, base_topic: str) -> _Camera | None:
     if camera is None or sensor.prim_path is None:
         return None
     render_product = camera._render_product_path
-    rgb = rep.AnnotatorRegistry.get_annotator('rgb')
-    rgb.attach([render_product])
-    reference = rep.AnnotatorRegistry.get_annotator('ReferenceTime')
-    reference.attach([render_product])
-    image_topic, info_topic = sensor._resolve_topics(base_topic)
+
+    def annotator(name: str) -> rep.annotators.Annotator:
+        created = rep.AnnotatorRegistry.get_annotator(name)
+        created.attach([render_product])
+        return created
+
+    topics = sensor.topics(base_topic)
+    rgb = annotator('rgb') if topics.image is not None else None
+    depth = annotator('distance_to_image_plane') if topics.depth is not None else None
+    reference = annotator('ReferenceTime')
     width, height = sensor.config.image.width, sensor.config.image.height
     focal = camera.get_focal_length()
     fx = width * focal / camera.get_horizontal_aperture()
@@ -69,9 +75,9 @@ def _attach(sensor: SensorCamera, base_topic: str) -> _Camera | None:
     return _Camera(
         prim_path=sensor.prim_path,
         rgb=rgb,
+        depth=depth,
         reference=reference,
-        topic=image_topic,
-        info_topic=info_topic,
+        topics=topics,
         frame=f'{sensor.robot_base_frame}{sensor.optical_frame}',
         period=1.0 / sensor.config.update_rate,
         width=width,
@@ -124,6 +130,14 @@ def _matrix(t: Vector3, q: Quaternion) -> np.ndarray:
     return m
 
 
+def points(depth: np.ndarray, fx: float, fy: float) -> np.ndarray:
+    """Optical frame xyz of every pixel of a depth image."""
+    height, width = depth.shape
+    x = (np.arange(width, dtype=np.float32) - width / 2) / fx
+    y = (np.arange(height, dtype=np.float32) - height / 2) / fy
+    return np.stack((depth * x, depth * y[:, None], depth), axis=-1).astype(np.float32)
+
+
 class Mirror:
     """Applies pose packets, renders, and publishes each finished camera frame with the stamp of the packet it shows."""
 
@@ -133,13 +147,15 @@ class Mirror:
         import usdrt
         from pxr import Tf, Usd
         from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-        from sensor_msgs.msg import CameraInfo, Image
+        from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
         from std_msgs.msg import String
         from tf2_msgs.msg import TFMessage
 
         self._node = node
         self._image_type = Image
         self._info_type = CameraInfo
+        self._cloud_type = PointCloud2
+        self._cloud_fields = [PointField(name=name, offset=4 * i, datatype=PointField.FLOAT32, count=1) for i, name in enumerate('xyz')]
         self._string_type = String
         self._stage = omni.usd.get_context().get_stage()
         self._rt_stage = usdrt.Usd.Stage.Attach(omni.usd.get_context().get_stage_id())
@@ -155,6 +171,7 @@ class Mirror:
         self._updates: collections.deque[tuple[float, float, Time]] = collections.deque(maxlen=256)
         self._next_due: dict[str, float] = {}
         self._last_stamp: float | None = None
+        self._interval = 0.0
         self._resynced: set[Sdf.Path] = set()
         self._notice = Tf.Notice.Register(Usd.Notice.ObjectsChanged, self._on_changed, self._stage)
         self._published_manifest: list[dict[str, object]] | None = None
@@ -184,7 +201,7 @@ class Mirror:
                 _cameras[camera.prim_path] = camera
         for path in [path for path in _cameras if not self._stage.GetPrimAtPath(path).IsValid()]:
             del _cameras[path]
-        manifest = [{'topic': c.topic, 'info_topic': c.info_topic, 'period': c.period, 'depth': 1 if SYNC else 2} for c in _cameras.values()]
+        manifest = [{'topic': c.topics.image or c.topics.depth, 'info_topic': c.topics.info, 'period': c.period, 'depth': 1 if SYNC else 2} for c in _cameras.values()]
         if manifest != self._published_manifest:
             self._published_manifest = manifest
             self._manifest.publish(self._string_type(data=json.dumps(manifest)))
@@ -300,13 +317,14 @@ class Mirror:
             if stamp is None:
                 continue
             now = stamp.sec + stamp.nanosec * 1e-9
-            if now < self._next_due.get(camera.prim_path, -math.inf) - camera.period / 2:
+            due = self._next_due.get(camera.prim_path, now)
+            if now < due - self._interval / 2 and due - now <= 2 * camera.period:
                 continue
-            data = camera.rgb.get_data()
-            if not isinstance(data, np.ndarray) or data.size == 0:
+            rgb, depth = (None if annotator is None else annotator.get_data() for annotator in (camera.rgb, camera.depth))
+            if any(annotator is not None and (not isinstance(data, np.ndarray) or data.size == 0) for annotator, data in ((camera.rgb, rgb), (camera.depth, depth))):
                 continue
-            self._next_due[camera.prim_path] = now + camera.period
-            self._send(camera, stamp, data)
+            self._next_due[camera.prim_path] = (due if abs(now - due) < camera.period else now) + camera.period
+            self._send(camera, stamp, rgb, depth)
             published += 1
         return published
 
@@ -316,18 +334,42 @@ class Mirror:
             publisher = self._publishers[topic] = self._node.create_publisher(msg_type, topic, 10)
         return publisher
 
-    def _send(self, camera: _Camera, stamp: Time, data: np.ndarray) -> None:
-        rgb = np.ascontiguousarray(data[:, :, :3])
+    def _image(self, camera: _Camera, stamp: Time, encoding: str, pixels: np.ndarray) -> Image:
+        pixels = np.ascontiguousarray(pixels)
         image = self._image_type()
         image.header.stamp = stamp
         image.header.frame_id = camera.frame
-        image.height, image.width = rgb.shape[0], rgb.shape[1]
-        image.encoding = 'rgb8'
-        image.step = rgb.shape[1] * 3
-        image.data = rgb.tobytes()
-        self._publisher(self._image_type, camera.topic).publish(image)
+        image.height, image.width = pixels.shape[0], pixels.shape[1]
+        image.encoding = encoding
+        image.step = pixels.nbytes // pixels.shape[0]
+        image.data = pixels.tobytes()
+        return image
+
+    def _cloud(self, camera: _Camera, stamp: Time, depth: np.ndarray) -> PointCloud2:
+        height, width = depth.shape
+        cloud = self._cloud_type()
+        cloud.header.stamp = stamp
+        cloud.header.frame_id = camera.frame
+        cloud.height, cloud.width = height, width
+        cloud.fields = self._cloud_fields
+        cloud.point_step = 12
+        cloud.row_step = 12 * width
+        cloud.data = points(depth, camera.fx, camera.fy).tobytes()
+        cloud.is_dense = False
+        return cloud
+
+    def _send(self, camera: _Camera, stamp: Time, rgb: np.ndarray | None, depth: np.ndarray | None) -> None:
+        topics = camera.topics
+        if rgb is not None and topics.image is not None:
+            self._publisher(self._image_type, topics.image).publish(self._image(camera, stamp, 'rgb8', rgb[:, :, :3]))
+        if depth is not None and topics.depth is not None:
+            depth = depth.reshape(camera.height, camera.width).astype(np.float32)
+            self._publisher(self._image_type, topics.depth).publish(self._image(camera, stamp, '32FC1', depth))
+            if topics.points is not None and (publisher := self._publisher(self._cloud_type, topics.points)).get_subscription_count():
+                publisher.publish(self._cloud(camera, stamp, depth))
         info = self._info_type()
-        info.header = image.header
+        info.header.stamp = stamp
+        info.header.frame_id = camera.frame
         info.width, info.height = camera.width, camera.height
         info.distortion_model = 'plumb_bob'
         info.d = [0.0] * 5
@@ -335,7 +377,7 @@ class Mirror:
         info.k = [camera.fx, 0.0, cx, 0.0, camera.fy, cy, 0.0, 0.0, 1.0]
         info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
         info.p = [camera.fx, 0.0, cx, 0.0, 0.0, camera.fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0]
-        self._publisher(self._info_type, camera.info_topic).publish(info)
+        self._publisher(self._info_type, topics.info).publish(info)
 
     def idle(self, app: SimulationApp) -> float:
         self._visual_only()
@@ -359,7 +401,8 @@ class Mirror:
         written = self._apply(packet)
         t1 = time.perf_counter()
         if self._last_stamp is not None and now > self._last_stamp:
-            pedestrian_runtime.tick_at(now, now - self._last_stamp)
+            self._interval = now - self._last_stamp
+            pedestrian_runtime.tick_at(now, self._interval)
         self._last_stamp = now
         t2 = time.perf_counter()
         self._shown = stamp

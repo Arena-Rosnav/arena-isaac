@@ -24,13 +24,13 @@ The bridge logs one `topic_bridge: position drive <joint> kp=... kd=... max_forc
 
 ## Render only
 
-`render_only:=true` (from `render:=isaac`, see the
+`render_only:=true` (from `sim:=isaac` with another `sim.physics`, see the
 [sim README](../arena_runtime/arena_runtime/arena_runtime/sim/README.md#split-rendering))
 runs Isaac Sim as the renderer of another simulator,
 `isaac_utils/utils/render_only.py`. The timeline plays without a physics
 callback, `/clock` is not published, every prim a spawn adds loses its rigid
-body, collision, joint and articulation APIs, and only camera sensors are
-created. Each pose packet from `/isaac/render/poses` is written to the Fabric
+body, collision, joint and articulation APIs, and only camera and
+depth camera sensors are created. Each pose packet from `/isaac/render/poses` is written to the Fabric
 `omni:fabric:localMatrix` of its prims (`render_write:=usd` writes the USD
 xform ops instead), pedestrians are skinned at the packet's stamp, and one
 `app.update()` renders it. Frames come out one update later, so each update

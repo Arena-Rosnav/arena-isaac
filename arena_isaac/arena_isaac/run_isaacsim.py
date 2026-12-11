@@ -344,7 +344,7 @@ class IsaacController(rclpy.node.Node):
         super().__init__(*args, node_name="isaac", **kwargs)
         self._running = True
         self._pending_steps = 0
-        self._clock_pub = self.create_publisher(Clock, "/clock", QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+        self._clock_pub = None if RENDER_ONLY else self.create_publisher(Clock, "/clock", QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         self._clock_attr = None
         self._last_clock: float | None = None
         self._clock_repeated = 0.0
@@ -460,7 +460,7 @@ class IsaacController(rclpy.node.Node):
 
     def repeat_clock(self, force: bool = False) -> None:
         now = time.monotonic()
-        if self._last_clock is None or (not force and now - self._clock_repeated < _CLOCK_REPEAT_S):
+        if self._clock_pub is None or self._last_clock is None or (not force and now - self._clock_repeated < _CLOCK_REPEAT_S):
             return
         self._clock_repeated = now
         sec = int(self._last_clock)
