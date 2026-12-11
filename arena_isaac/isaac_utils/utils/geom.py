@@ -14,6 +14,7 @@ from isaacsim.core.utils.rotations import euler_angles_to_quat, quat_to_euler_an
 from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 from isaac_utils.graphs import physics_engine
+from isaac_utils.utils import standing
 from isaac_utils.utils.prim import resolve_paths, resolve_prim
 
 _robot_articulation_registry: dict[str, str] = {}
@@ -43,6 +44,7 @@ def unregister_robot(prim_path: str):
     normalized_path = _normalize_prim_path(prim_path)
 
     with _robot_articulation_registry_lock:
+        standing.unregister(_robot_articulation_registry.get(normalized_path, normalized_path))
         _robot_articulation_registry.pop(normalized_path, None)
         _robot_root_offsets.pop(normalized_path, None)
         to_remove = [robot_path for robot_path, articulation_path in _robot_articulation_registry.items() if articulation_path == normalized_path]
@@ -281,6 +283,16 @@ def move(
         if isinstance(view, Articulation):
             view.set_dof_velocities(0.0)
 
+    def restore_standing(view: Articulation | RigidPrim) -> None:
+        positions = standing.pose(prim_path)
+        if positions is None or not isinstance(view, Articulation):
+            return
+        names = [name for name in positions if name in view.dof_names]
+        values = np.array([[positions[name] for name in names]], dtype=np.float32)
+        indices = [view.dof_names.index(name) for name in names]
+        view.set_dof_positions(values, dof_indices=indices)
+        view.set_dof_position_targets(values, dof_indices=indices)
+
     if physics_engine() == 'newton':
         # usd write survives the reset rebuild. the physics-view write survives live
         # ticks (newton never re-reads usd while playing, only syncs poses to fabric)
@@ -290,6 +302,7 @@ def move(
             try:
                 write(view)
                 zero_velocities(view)
+                restore_standing(view)
             except Exception:
                 carb.log_warn(f"arena: newton physics-view teleport at {prim_path} failed")
     else:
@@ -299,6 +312,7 @@ def move(
             try:
                 write(view)
                 zero_velocities(view)
+                restore_standing(view)
             except Exception:
                 carb.log_warn(f"arena: physics-view teleport at {prim_path} failed")
 

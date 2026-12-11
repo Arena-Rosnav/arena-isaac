@@ -80,6 +80,11 @@ class SensorIMU(SensorBase):
         read_imu.connect("linAcc", ros2_publish_imu, "linearAcceleration")  # Pass linear acceleration
         read_imu.connect("orientation", ros2_publish_imu, "orientation")  # Pass orientation
 
+        # resetOnStop false: newton stop cycles must not rewind stamps behind /clock
+        read_sim_time = graph.node("read_sim_time", "isaacsim.core.nodes.IsaacReadSimulationTime")
+        read_sim_time.attribute("resetOnStop", False)
+        read_sim_time.connect("simulationTime", ros2_publish_imu, "timeStamp")
+
         # Set the node parameters
         ros2_publish_imu.attribute("topicName", join_topic(base_topic, self.config.topic))  # ROS2 topic name
         ros2_publish_imu.attribute("frameId", f'{self.robot_base_frame}{self.parent_frame}')

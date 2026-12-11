@@ -17,6 +17,15 @@ class JointDrive:
     kind: str
 
 
+LEGGED_DRIVE_PLUGIN = 'arena_legged_gz::LeggedDrive'
+"""Plugin name under which arena_robots' policy-aware URDF render declares a legged policy's joints."""
+
+
+def legged_drive_declared(root: ET.Element) -> bool:
+    """Whether the URDF declares a legged policy's joints, which then take name-keyed position commands on the legged topic."""
+    return any(plugin.get('name') == LEGGED_DRIVE_PLUGIN for plugin in root.iterfind('gazebo/plugin'))
+
+
 def command_interfaces(root: ET.Element) -> tuple[list[str], list[str], list[str]]:
     """Joint names with a velocity, a position and an effort command interface, in URDF order."""
     velocity: list[str] = []
@@ -63,4 +72,4 @@ def strip_dynamics_damping(root: ET.Element, joint_names: list[str]) -> None:
             dynamics.attrib.pop('damping', None)
 
 
-__all__ = ['JointDrive', 'command_interfaces', 'joint_drives', 'strip_dynamics_damping']
+__all__ = ['LEGGED_DRIVE_PLUGIN', 'JointDrive', 'command_interfaces', 'joint_drives', 'legged_drive_declared', 'strip_dynamics_damping']
