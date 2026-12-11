@@ -9,6 +9,7 @@ if typing.TYPE_CHECKING:
 
 
 # preload attrs
+import math
 import os
 import sys
 
@@ -347,6 +348,7 @@ class IsaacController(rclpy.node.Node):
         self._clock_pub = None if RENDER_ONLY else self.create_publisher(Clock, "/clock", QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         self._clock_attr = None
         self._last_clock: float | None = None
+        self._clock_tick = -1
         self._clock_repeated = 0.0
         self._executor = rclpy.executors.SingleThreadedExecutor()
         self._executor.add_node(self)
@@ -391,6 +393,7 @@ class IsaacController(rclpy.node.Node):
 
     def _cb_pause(self, request: std_srvs.srv.Trigger.Request, response: std_srvs.srv.Trigger.Response) -> std_srvs.srv.Trigger.Response:
         self._running = False
+        self.repeat_clock(force=True)
         response.success = True
         return response
 
@@ -443,7 +446,7 @@ class IsaacController(rclpy.node.Node):
             handler.result()
 
     def publish_clock(self) -> None:
-        """Publish what the clock graph stamped this frame."""
+        """Read what the clock graph stamped this frame, publish it every ros_dt and on the last frame of a step request."""
         import omni.graph.core as og
 
         try:
@@ -456,13 +459,16 @@ class IsaacController(rclpy.node.Node):
             self._clock_attr = None
             self._last_clock = None
             return
-        self.repeat_clock(force=True)
+        tick = math.floor(self._last_clock / loop_rates.ros_dt + 1e-4)
+        if tick != self._clock_tick or (not self._running and self._pending_steps <= 1):
+            self.repeat_clock(force=True)
 
     def repeat_clock(self, force: bool = False) -> None:
         now = time.monotonic()
         if self._clock_pub is None or self._last_clock is None or (not force and now - self._clock_repeated < _CLOCK_REPEAT_S):
             return
         self._clock_repeated = now
+        self._clock_tick = math.floor(self._last_clock / loop_rates.ros_dt + 1e-4)
         sec = int(self._last_clock)
         self._clock_pub.publish(Clock(clock=TimeMsg(sec=sec, nanosec=int(round((self._last_clock - sec) * 1e9)))))
 
@@ -473,7 +479,7 @@ class IsaacController(rclpy.node.Node):
 
     @property
     def sim_time(self) -> float | None:
-        """The last /clock sample this node published, None before the first."""
+        """The sim time of the last frame, None before the first."""
         return self._last_clock
 
     @property
