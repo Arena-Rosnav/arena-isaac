@@ -242,6 +242,7 @@ def move(
     translation: Translation | None = None,
     rotation: Rotation | None = None,
     local: bool = False,
+    stand: bool = False,
 ):
     with _robot_articulation_registry_lock:
         offset = _robot_root_offsets.get(_normalize_prim_path(prim_path))
@@ -285,7 +286,7 @@ def move(
 
     def restore_standing(view: Articulation | RigidPrim) -> None:
         positions = standing.pose(prim_path)
-        if positions is None or not isinstance(view, Articulation):
+        if not stand or positions is None or not isinstance(view, Articulation):
             return
         names = [name for name in positions if name in view.dof_names]
         values = np.array([[positions[name] for name in names]], dtype=np.float32)

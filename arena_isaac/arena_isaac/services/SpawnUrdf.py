@@ -390,6 +390,7 @@ def spawn_urdf(request: SpawnUrdf.Request) -> str:
         prim_path=prim_path,
         translation=geom.Translation.parse(request.pose.position),
         rotation=geom.Rotation.parse(request.pose.orientation),
+        stand=True,
     )
 
     carb.log_info(f"Added robot: {prim_path}")
