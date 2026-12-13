@@ -20,6 +20,7 @@ from isaacsim.core.utils.prims import create_prim, delete_prim
 from pxr import Gf, Sdf, Usd, UsdSkel, Vt
 
 from arena_assets.rig import Rig, load_rig
+from isaac_utils.utils import render_only
 from isaac_utils.utils.path import world_path
 from isaac_utils.utils.prim import ensure_path
 from peds.cache import convert_cached
@@ -53,11 +54,11 @@ class PedRuntime:
         with Sdf.ChangeBlock():
             self._registry.tick(float(self._world.current_time), float(dt))
 
-    def tick_at(self, sim_time: float, dt: float) -> None:
+    def tick_at(self, sim_time: float, dt: float, owner: int | None = None) -> None:
         self._registry.set_substeps_per_frame(1)
         self._registry.begin_frame()
         with Sdf.ChangeBlock():
-            self._registry.tick(sim_time, dt)
+            self._registry.tick(sim_time, dt, owner)
 
     def spawn(self, name: str, position: np.ndarray, orientation: np.ndarray, model_source: str) -> None:
         """Reference the cached actor, author a per-ped SkelAnimation, and register it.
@@ -101,7 +102,7 @@ class PedRuntime:
             ped.soles = Soles(parents, [sole["joint"] for sole in meta["soles"]], np.array([sole["point"] for sole in meta["soles"]]))
         ped.teleport(np.asarray(position, dtype=float), np.asarray(orientation, dtype=float))
 
-        self._registry.spawn(name, ped)
+        self._registry.spawn(name, ped, render_only.OWNER)
         if meta["rig"]:
             self._externals[name] = provider
         self._writer.set_root(ped, ped.position, ped.orientation)
@@ -214,8 +215,8 @@ def tick(dt: float) -> None:
     _get().tick(dt)
 
 
-def tick_at(sim_time: float, dt: float) -> None:
-    _get().tick_at(sim_time, dt)
+def tick_at(sim_time: float, dt: float, owner: int | None = None) -> None:
+    _get().tick_at(sim_time, dt, owner)
 
 
 def spawn(name: str, position: np.ndarray, orientation: np.ndarray, model_source: str) -> None:

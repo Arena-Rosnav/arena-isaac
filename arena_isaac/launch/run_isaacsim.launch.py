@@ -50,6 +50,12 @@ def generate_launch_description():
         description='Render only: where pose packets are written.',
     )
 
+    render_domains = LaunchArgument(
+        name='render_domains',
+        default_value='',
+        description='Render only: comma list of ROS domains to render for, one node per domain. Empty serves the domain Isaac runs in.',
+    )
+
     viewport = {
         key: LaunchArgument(name=f'viewport.{key}', default_value=default, description=description)
         for key, default, description in (
@@ -80,6 +86,7 @@ def generate_launch_description():
                 ['render_only:=', render_only.substitution],
                 ['render_sync:=', render_sync.substitution],
                 ['render_write:=', render_write.substitution],
+                ['render_domains:=', render_domains.substitution],
                 *([f'viewport.{key}:=', arg.substitution] for key, arg in viewport.items()),
             ],
             output='screen',

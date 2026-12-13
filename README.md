@@ -47,6 +47,16 @@ points topic has a subscriber, the hits of the same scan also go out there as a
 prims written, the `cameras` and `scans` it published, the queued packets and the
 time of each stage.
 
+`render_domains:=7,8,9` renders for several runtimes at once: one rclpy context
+and `isaac` node per ROS domain, each with its own spawn services and
+`isaac/render/poses` queue, and no node in Isaac's own domain. Every update
+writes the head packet of each domain. Each camera and lidar publishes in the
+domain whose spawn created it, stamped with that domain's packet, and each
+pedestrian is skinned at the stamp of its own domain. The `isaac/render/stats`
+line and the viewport services go out only in the first listed domain, so only
+its runtime steers the GUI camera. The `packets` field counts the domains whose
+packet the update wrote. Empty serves Isaac's own domain.
+
 ## Clock
 
 Isaac publishes `/clock` every `sim.dt.ros` of sim time, on the last frame of

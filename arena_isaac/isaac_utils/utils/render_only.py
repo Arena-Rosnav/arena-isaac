@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import collections
+import functools
 import json
 import math
 import time
 import typing
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 
@@ -29,6 +31,8 @@ WRITE = 'fabric'
 WORLD = 'world'
 SENSOR_TYPES = frozenset({'camera', 'depth_camera', 'rgbd_camera', 'gpu_lidar'})
 RETURNS_PER_BEAM = 64
+MAX_QUEUED = 100
+OWNER: int | None = None
 
 
 class _Camera(typing.NamedTuple):
@@ -43,6 +47,7 @@ class _Camera(typing.NamedTuple):
     height: int
     fx: float
     fy: float
+    owner: int | None
 
 
 class _Lidar(typing.NamedTuple):
@@ -57,20 +62,21 @@ class _Lidar(typing.NamedTuple):
     samples: int
     range_min: float
     range_max: float
+    owner: int | None
 
 
 _cameras: dict[str, _Camera] = {}
-_pending_cameras: list[tuple[SensorCamera, str]] = []
+_pending_cameras: list[tuple[SensorCamera, str, int | None]] = []
 _lidars: dict[str, _Lidar] = {}
-_pending_lidars: list[tuple[SensorLidar, str]] = []
+_pending_lidars: list[tuple[SensorLidar, str, int | None]] = []
 
 
 def register_lidar(sensor: SensorLidar, base_topic: str) -> None:
     """Publish every scan `sensor` finishes as a LaserScan stamped with the packet it shows."""
-    _pending_lidars.append((sensor, base_topic))
+    _pending_lidars.append((sensor, base_topic, OWNER))
 
 
-def _attach_lidar(sensor: SensorLidar, base_topic: str) -> _Lidar | None:
+def _attach_lidar(sensor: SensorLidar, base_topic: str, owner: int | None) -> _Lidar | None:
     if sensor.prim_path_scan is None:
         return None
     output = sensor.scan_output()
@@ -90,6 +96,7 @@ def _attach_lidar(sensor: SensorLidar, base_topic: str) -> _Lidar | None:
         samples=config.horizontal.samples,
         range_min=config.range.min,
         range_max=config.range.max,
+        owner=owner,
     )
 
 
@@ -120,10 +127,10 @@ def scan_ranges(azimuth: np.ndarray, elevation: np.ndarray, distance: np.ndarray
 
 def register_camera(sensor: SensorCamera, base_topic: str) -> None:
     """Render `sensor` on every packet its period is due, published on its image and camera_info topics."""
-    _pending_cameras.append((sensor, base_topic))
+    _pending_cameras.append((sensor, base_topic, OWNER))
 
 
-def _attach(sensor: SensorCamera, base_topic: str) -> _Camera | None:
+def _attach(sensor: SensorCamera, base_topic: str, owner: int | None) -> _Camera | None:
     import omni.replicator.core as rep
 
     camera = sensor.camera
@@ -156,7 +163,26 @@ def _attach(sensor: SensorCamera, base_topic: str) -> _Camera | None:
         height=height,
         fx=fx,
         fy=fy,
+        owner=owner,
     )
+
+
+def env_of(prim_path: str) -> str:
+    """The env component of a /World prim path."""
+    return prim_path.removeprefix('/World/').split('/')[0]
+
+
+def shown_before_latest(updates: Sequence[tuple[float, float, Mapping[tuple[int | None, str], Time]]], key: tuple[int | None, str]) -> Time | None:
+    """The packet `key` showed one update before the latest, when the lidar returns read now were gathered."""
+    return updates[-2][2].get(key) if len(updates) >= 2 else None
+
+
+def packet_env(packet: TFMessage) -> str:
+    """The env of the prims a non-empty packet places."""
+    from isaac_utils.utils.path import world_path
+
+    head = packet.transforms[0]
+    return env_of(world_path(head.child_frame_id if head.header.frame_id == WORLD else head.header.frame_id))
 
 
 def strip_physics(stage: Usd.Stage, root: Sdf.Path) -> int:
@@ -211,9 +237,9 @@ def points(depth: np.ndarray, fx: float, fy: float) -> np.ndarray:
 
 
 class Mirror:
-    """Applies pose packets, renders, and publishes each finished camera frame with the stamp of the packet it shows."""
+    """Applies pose packets, renders, and publishes each finished camera frame with the stamp of the packet it shows, per owner node (the ROS domain a sensor was spawned from)."""
 
-    def __init__(self, node: rclpy.node.Node) -> None:
+    def __init__(self, nodes: Mapping[int | None, rclpy.node.Node]) -> None:
         import omni.timeline
         import omni.usd
         import usdrt
@@ -223,7 +249,7 @@ class Mirror:
         from std_msgs.msg import String
         from tf2_msgs.msg import TFMessage
 
-        self._node = node
+        self._nodes = nodes
         self._image_type = Image
         self._info_type = CameraInfo
         self._cloud_type = PointCloud2
@@ -233,26 +259,34 @@ class Mirror:
         self._rt_stage = usdrt.Usd.Stage.Attach(omni.usd.get_context().get_stage_id())
         self._usdrt = usdrt
         self._timeline = omni.timeline.get_timeline_interface()
-        self._packets: collections.deque[TFMessage] = collections.deque()
-        node.create_subscription(TFMessage, 'isaac/render/poses', self._on_packet, QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
-        self._manifest = node.create_publisher(String, 'isaac/render/cameras', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self._stats = node.create_publisher(String, 'isaac/render/stats', 100)
-        self._publishers: dict[str, Publisher] = {}
+        self._packets: dict[int | None, collections.deque[TFMessage]] = {owner: collections.deque() for owner in nodes}
+        for owner, node in nodes.items():
+            node.create_subscription(TFMessage, 'isaac/render/poses', functools.partial(self._on_packet, owner), QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
+        self._manifests = [node.create_publisher(String, 'isaac/render/cameras', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)) for node in nodes.values()]
+        self._stats = next(iter(nodes.values())).create_publisher(String, 'isaac/render/stats', 100)
+        self._publishers: dict[tuple[int | None, str], Publisher] = {}
         self._targets: dict[tuple[str, str], _Target | None] = {}
-        self._shown: Time | None = None
-        self._updates: collections.deque[tuple[float, float, Time]] = collections.deque(maxlen=256)
+        self._shown: dict[tuple[int | None, str], Time] = {}
+        self._updates: collections.deque[tuple[float, float, dict[tuple[int | None, str], Time]]] = collections.deque(maxlen=256)
         self._next_due: dict[str, float] = {}
-        self._last_stamp: float | None = None
-        self._interval = 0.0
+        self._last_stamp: dict[int | None, float] = {}
+        self._interval: dict[int | None, float] = {}
         self._resynced: set[Sdf.Path] = set()
         self._notice = Tf.Notice.Register(Usd.Notice.ObjectsChanged, self._on_changed, self._stage)
         self._published_manifest: list[dict[str, object]] | None = None
         self._reference = -1.0
         self._scan_type = LaserScan
         self._scan_frames: dict[str, tuple[int, int, int]] = {}
+        self._dropping = False
 
-    def _on_packet(self, packet: TFMessage) -> None:
-        self._packets.append(packet)
+    def _on_packet(self, owner: int | None, packet: TFMessage) -> None:
+        packets = self._packets[owner]
+        if len(packets) >= MAX_QUEUED:
+            packets.popleft()
+            if not self._dropping:
+                self._dropping = True
+                self._nodes[owner].get_logger().warning(f'render poses arrive faster than isaac draws them, dropping the oldest beyond {MAX_QUEUED}')
+        packets.append(packet)
 
     def _on_changed(self, notice: Usd.Notice.ObjectsChanged, _sender: Usd.Stage) -> None:
         self._resynced.update(notice.GetResyncedPaths())
@@ -269,13 +303,13 @@ class Mirror:
 
     def _sync_cameras(self) -> None:
         while _pending_cameras:
-            sensor, base_topic = _pending_cameras.pop()
-            camera = _attach(sensor, base_topic)
+            sensor, base_topic, owner = _pending_cameras.pop()
+            camera = _attach(sensor, base_topic, owner)
             if camera is not None:
                 _cameras[camera.prim_path] = camera
         while _pending_lidars:
-            sensor, base_topic = _pending_lidars.pop()
-            lidar = _attach_lidar(sensor, base_topic)
+            sensor, base_topic, owner = _pending_lidars.pop()
+            lidar = _attach_lidar(sensor, base_topic, owner)
             if lidar is not None:
                 _lidars[lidar.prim_path] = lidar
         for path in [path for path in _cameras if not self._stage.GetPrimAtPath(path).IsValid()]:
@@ -287,10 +321,11 @@ class Mirror:
         manifest += [{'topic': lidar.scan_topic, 'type': 'sensor_msgs/msg/LaserScan', 'period': lidar.period, 'depth': 2} for lidar in _lidars.values()]
         if manifest != self._published_manifest:
             self._published_manifest = manifest
-            self._manifest.publish(self._string_type(data=json.dumps(manifest)))
+            for publisher in self._manifests:
+                publisher.publish(self._string_type(data=json.dumps(manifest)))
 
     def pending(self) -> bool:
-        return bool(self._packets)
+        return any(self._packets.values())
 
     def _resolve(self, parent: str, child: str) -> _Target | None:
         from pxr import UsdGeom
@@ -378,14 +413,14 @@ class Mirror:
             rep.orchestrator.step(rt_subframes=1, pause_timeline=False, delta_time=0.0)
         else:
             app.update()
-        if self._shown is not None:
-            self._updates.append((before, self._timeline.get_current_time(), self._shown))
+        if self._shown:
+            self._updates.append((before, self._timeline.get_current_time(), dict(self._shown)))
 
-    def _shown_at(self, reference: float) -> Time | None:
-        """The packet the stage showed during the update whose timeline interval holds `reference`."""
-        for before, after, stamp in reversed(self._updates):
+    def _shown_at(self, reference: float, owner: int | None, env: str) -> Time | None:
+        """The packet of `env` from `owner` the stage showed during the update whose timeline interval holds `reference`."""
+        for before, after, shown in reversed(self._updates):
             if before - 1e-6 <= reference <= after + 1e-6:
-                return stamp
+                return shown.get((owner, env))
         return None
 
     def _publish_ready(self) -> int:
@@ -396,12 +431,12 @@ class Mirror:
                 continue
             seconds = float(reference['referenceTimeNumerator']) / float(reference['referenceTimeDenominator'])
             self._reference = seconds
-            stamp = self._shown_at(seconds)
+            stamp = self._shown_at(seconds, camera.owner, env_of(camera.prim_path))
             if stamp is None:
                 continue
             now = stamp.sec + stamp.nanosec * 1e-9
             due = self._next_due.get(camera.prim_path, now)
-            if now < due - self._interval / 2 and due - now <= 2 * camera.period:
+            if now < due - self._interval.get(camera.owner, 0.0) / 2 and due - now <= 2 * camera.period:
                 continue
             rgb, depth = (None if annotator is None else annotator.get_data() for annotator in (camera.rgb, camera.depth))
             if any(annotator is not None and (not isinstance(data, np.ndarray) or data.size == 0) for annotator, data in ((camera.rgb, rgb), (camera.depth, depth))):
@@ -411,11 +446,14 @@ class Mirror:
             published += 1
         return published
 
-    def _publish_scans(self, stamp: Time) -> int:
+    def _publish_scans(self) -> int:
         from isaacsim.sensors.experimental.rtx import generic_model_output, parse_generic_model_output_data
 
         published = 0
         for lidar in list(_lidars.values()):
+            stamp = shown_before_latest(self._updates, (lidar.owner, env_of(lidar.prim_path)))
+            if stamp is None:
+                continue
             data, _ = lidar.output.get_data('generic-model-output')
             if data is None:
                 continue
@@ -430,8 +468,8 @@ class Mirror:
             count = int(gmo.numElements)
             azimuth, elevation, distance = (np.asarray(values, dtype=np.float64)[:count] for values in (gmo.x, gmo.y, gmo.z))
             ranges = scan_ranges(azimuth, elevation, distance, lidar)
-            self._publisher(self._scan_type, lidar.scan_topic).publish(self._scan(lidar, stamp, ranges))
-            if (publisher := self._publisher(self._cloud_type, lidar.points_topic)).get_subscription_count():
+            self._publisher(lidar.owner, self._scan_type, lidar.scan_topic).publish(self._scan(lidar, stamp, ranges))
+            if (publisher := self._publisher(lidar.owner, self._cloud_type, lidar.points_topic)).get_subscription_count():
                 publisher.publish(self._lidar_cloud(lidar, stamp, ranges))
             published += 1
         return published
@@ -462,10 +500,10 @@ class Mirror:
         cloud.is_dense = True
         return cloud
 
-    def _publisher(self, msg_type: type, topic: str) -> Publisher:
-        publisher = self._publishers.get(topic)
+    def _publisher(self, owner: int | None, msg_type: type, topic: str) -> Publisher:
+        publisher = self._publishers.get((owner, topic))
         if publisher is None:
-            publisher = self._publishers[topic] = self._node.create_publisher(msg_type, topic, 10)
+            publisher = self._publishers[owner, topic] = self._nodes[owner].create_publisher(msg_type, topic, 10)
         return publisher
 
     def _image(self, camera: _Camera, stamp: Time, encoding: str, pixels: np.ndarray) -> Image:
@@ -495,11 +533,11 @@ class Mirror:
     def _send(self, camera: _Camera, stamp: Time, rgb: np.ndarray | None, depth: np.ndarray | None) -> None:
         topics = camera.topics
         if rgb is not None and topics.image is not None:
-            self._publisher(self._image_type, topics.image).publish(self._image(camera, stamp, 'rgb8', rgb[:, :, :3]))
+            self._publisher(camera.owner, self._image_type, topics.image).publish(self._image(camera, stamp, 'rgb8', rgb[:, :, :3]))
         if depth is not None and topics.depth is not None:
             depth = depth.reshape(camera.height, camera.width).astype(np.float32)
-            self._publisher(self._image_type, topics.depth).publish(self._image(camera, stamp, '32FC1', depth))
-            if topics.points is not None and (publisher := self._publisher(self._cloud_type, topics.points)).get_subscription_count():
+            self._publisher(camera.owner, self._image_type, topics.depth).publish(self._image(camera, stamp, '32FC1', depth))
+            if topics.points is not None and (publisher := self._publisher(camera.owner, self._cloud_type, topics.points)).get_subscription_count():
                 publisher.publish(self._cloud(camera, stamp, depth))
         info = self._info_type()
         info.header.stamp = stamp
@@ -511,41 +549,43 @@ class Mirror:
         info.k = [camera.fx, 0.0, cx, 0.0, camera.fy, cy, 0.0, 0.0, 1.0]
         info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
         info.p = [camera.fx, 0.0, cx, 0.0, 0.0, camera.fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0]
-        self._publisher(self._info_type, topics.info).publish(info)
+        self._publisher(camera.owner, self._info_type, topics.info).publish(info)
 
     def idle(self, app: SimulationApp) -> float:
         self._visual_only()
         self._sync_cameras()
         self._update(app)
         self._publish_ready()
-        if self._shown is not None:
-            self._publish_scans(self._shown)
-        return 0.005 if self._shown is not None else 0.05
+        self._publish_scans()
+        return 0.005 if self._shown else 0.05
 
     def render(self, app: SimulationApp) -> None:
         from peds import runtime as pedestrian_runtime
 
-        packet = self._packets.popleft()
-        first = next(iter(packet.transforms), None)
-        if first is None:
+        heads = [(owner, packets.popleft()) for owner, packets in self._packets.items() if packets]
+        heads = [(owner, packet) for owner, packet in heads if packet.transforms]
+        if not heads:
             return
-        stamp = first.header.stamp
-        now = stamp.sec + stamp.nanosec * 1e-9
         self._visual_only()
         self._sync_cameras()
         t0 = time.perf_counter()
-        written = self._apply(packet)
+        written = sum(self._apply(packet) for _, packet in heads)
         t1 = time.perf_counter()
-        if self._last_stamp is not None and now > self._last_stamp:
-            self._interval = now - self._last_stamp
-            pedestrian_runtime.tick_at(now, self._interval)
-        self._last_stamp = now
+        now = 0.0
+        for owner, packet in heads:
+            stamp = packet.transforms[0].header.stamp
+            now = stamp.sec + stamp.nanosec * 1e-9
+            last = self._last_stamp.get(owner)
+            if last is not None and now > last:
+                self._interval[owner] = now - last
+                pedestrian_runtime.tick_at(now, now - last, owner)
+            self._last_stamp[owner] = now
+            self._shown[owner, packet_env(packet)] = stamp
         t2 = time.perf_counter()
-        self._shown = stamp
         self._update(app)
         t3 = time.perf_counter()
         published = self._publish_ready()
-        scans = self._publish_scans(stamp)
+        scans = self._publish_scans()
         t4 = time.perf_counter()
         self._stats.publish(
             self._string_type(
@@ -555,7 +595,8 @@ class Mirror:
                         'prims': written,
                         'cameras': published,
                         'scans': scans,
-                        'queued': len(self._packets),
+                        'packets': len(heads),
+                        'queued': sum(len(packets) for packets in self._packets.values()),
                         'reference': self._reference,
                         'timeline': self._timeline.get_current_time(),
                         'apply_ms': (t1 - t0) * 1e3,

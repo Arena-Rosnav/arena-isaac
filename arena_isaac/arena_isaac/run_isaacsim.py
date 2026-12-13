@@ -46,6 +46,7 @@ CONFIG = {
 }
 PHYSICS_ENGINE = _arg_str("--physics", "physx")
 RENDER_ONLY = _arg_bool("--render_only", False)
+RENDER_DOMAINS = [int(domain) for domain in _arg_str("--render_domains", "").split(",") if domain] if RENDER_ONLY else []
 if PHYSICS_ENGINE not in ("physx", "newton"):
     raise ValueError(f"unknown physics engine: {PHYSICS_ENGINE}")
 VIEWPORT_ARGS = {
@@ -162,6 +163,7 @@ import numpy as np
 
 # rclpy
 import rclpy
+import rclpy.context
 import rclpy.executors
 import rclpy.node
 import std_srvs.srv
@@ -350,7 +352,7 @@ class IsaacController(rclpy.node.Node):
         self._last_clock: float | None = None
         self._clock_tick = -1
         self._clock_repeated = 0.0
-        self._executor = rclpy.executors.SingleThreadedExecutor()
+        self._executor = rclpy.executors.SingleThreadedExecutor(context=self.context)
         self._executor.add_node(self)
 
         self.__pause_srv = self.create_service(
@@ -522,12 +524,21 @@ def _run_deferred() -> None:
             carb.log_error(f"Deferred action failed: {e}\n{traceback.format_exc()}")
 
 
-def _render_loop(controller: IsaacController) -> None:
-    mirror = render_only.Mirror(controller)
+def _domain_controller(domain: int) -> IsaacController:
+    """An IsaacController on its own rclpy context in ROS domain `domain`."""
+    context = rclpy.context.Context()
+    rclpy.init(args=[], context=context, domain_id=domain)
+    return IsaacController(context=context)
+
+
+def _render_loop(owners: dict[int | None, IsaacController]) -> None:
+    mirror = render_only.Mirror(owners)
     idle_at = 0.0
     idle_period = 0.05
     while simulation_app.is_running():
-        controller.drain(64)
+        for owner, controller in owners.items():
+            render_only.OWNER = owner
+            controller.drain(64)
         if mirror.pending():
             mirror.render(simulation_app)
             _run_deferred()
@@ -551,15 +562,20 @@ def main(args: list[str] | None = None):
     sim = SimulationContext()
 
     IsaacController.wait_for_bridge()
-    rclpy.init(args=[])
-    controller = IsaacController()
+    if RENDER_DOMAINS:
+        owners = {domain: _domain_controller(domain) for domain in RENDER_DOMAINS}
+    else:
+        rclpy.init(args=[])
+        owners = {None: IsaacController()}
+    controller = next(iter(owners.values()))
 
-    for service in services:
-        service.create(controller, qos_profile=QoSProfile(depth=2000))
+    for node in owners.values():
+        for service in services:
+            service.create(node, qos_profile=QoSProfile(depth=2000))
 
-    # latest-wins state streams, shallow history discards stale samples
-    for subscription in subscriptions:
-        subscription.create(controller, qos_profile=QoSProfile(depth=10))
+        # latest-wins state streams, shallow history discards stale samples
+        for subscription in subscriptions:
+            subscription.create(node, qos_profile=QoSProfile(depth=10))
 
     if not RENDER_ONLY:
         PublishTime('/World/publish_time')
@@ -594,15 +610,16 @@ def main(args: list[str] | None = None):
         world.remove_physics_callback('arena/tick')
         world.play()
         try:
-            _render_loop(controller)
+            _render_loop(owners)
         except KeyboardInterrupt:
             pass
         except Exception:
             traceback.print_exc(file=sys.stdout)
             sys.stdout.flush()
         finally:
-            controller.destroy_node()
-            rclpy.shutdown()
+            for node in owners.values():
+                node.destroy_node()
+                node.context.try_shutdown()
             simulation_app.close()
         return
 

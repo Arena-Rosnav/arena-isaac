@@ -9,7 +9,7 @@ from isaac_utils.utils.render_only import RETURNS_PER_BEAM, _Lidar, scan_ranges
 
 
 def _lidar(samples: int = 5, range_min: float = 0.1, range_max: float = 10.0) -> _Lidar:
-    return _Lidar('/l', None, '/scan', '/points', 'laser', 0.1, -math.pi / 2, math.pi / 2, samples, range_min, range_max)
+    return _Lidar('/l', None, '/scan', '/points', 'laser', 0.1, -math.pi / 2, math.pi / 2, samples, range_min, range_max, None)
 
 
 def _ranges(azimuth: list[float], elevation: list[float], distance: list[float], lidar: _Lidar | None = None) -> np.ndarray:
