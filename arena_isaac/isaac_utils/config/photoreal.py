@@ -7,10 +7,10 @@ import carb.events
 import omni.kit.actions.core
 from omni.kit.viewport.utility import get_active_viewport, get_active_viewport_window
 
-DLSSMode = typing.Literal['Auto', 'Quality', 'Balanced', 'Performance']
+DLSSMode = typing.Literal['Auto', 'Quality', 'Balanced', 'Performance', 'DLAA', 'Off']
 LightingRig = typing.Literal['Lights Off', 'Camera Light', 'Stage Lights', 'Colored Lights', 'Default', 'Grey Studio']
 
-_DLSS_MODES: dict[str, DLSSMode] = {'auto': 'Auto', 'quality': 'Quality', 'balanced': 'Balanced', 'performance': 'Performance'}
+_DLSS_MODES: dict[str, DLSSMode] = {'auto': 'Auto', 'quality': 'Quality', 'balanced': 'Balanced', 'performance': 'Performance', 'dlaa': 'DLAA', 'off': 'Off'}
 _LIGHTING_RIGS: dict[str, LightingRig] = {
     'lights_off': 'Lights Off',
     'camera_light': 'Camera Light',
@@ -60,6 +60,9 @@ class RenderSettings:
 
         def apply(self):
             settings = carb.settings.get_settings()
+            if self.DLSS in ('Off', 'DLAA'):
+                settings.set_int("/rtx/post/aa/op", {'Off': 0, 'DLAA': 4}[self.DLSS])
+                return
             settings.set_int("/rtx/post/dlss/execMode", {'Auto': 3, 'Quality': 2, 'Balanced': 1, 'Performance': 0}[self.DLSS])
 
     @attrs.define
