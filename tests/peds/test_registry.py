@@ -82,3 +82,21 @@ def test_one_step_per_frame_writes_every_step() -> None:
         registry.tick(0.0, _STEP)
     assert writer.poses == 3
     assert provider.dts == [pytest.approx(_STEP)] * 3
+
+
+def test_an_owner_tick_writes_only_the_peds_of_that_owner() -> None:
+    writer = _RecordingWriter()
+    registry = PedRegistry(writer, substeps_per_frame=1)
+    ped_a, provider_a = _walking_ped()
+    ped_b, provider_b = _walking_ped()
+    registry.spawn("a", ped_a, owner=7)
+    registry.spawn("b", ped_b, owner=8)
+    registry.tick(0.0, _STEP, owner=7)
+    assert provider_a.dts == [pytest.approx(_STEP)]
+    assert provider_b.dts == []
+    registry.tick(0.0, 2 * _STEP)
+    assert provider_a.dts == [pytest.approx(_STEP), pytest.approx(2 * _STEP)]
+    assert provider_b.dts == [pytest.approx(2 * _STEP)]
+    registry.remove("a")
+    registry.tick(0.0, _STEP, owner=7)
+    assert len(provider_a.dts) == 2

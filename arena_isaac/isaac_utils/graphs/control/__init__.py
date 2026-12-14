@@ -7,6 +7,7 @@ import omni.usd
 from pxr import PhysxSchema, Sdf, Usd, UsdPhysics
 
 from isaac_utils.graphs import physics_engine, register_rebuilder
+from isaac_utils.utils import standing
 from isaac_utils.utils.drives import JointDrive, command_interfaces, joint_drives
 from isaac_utils.utils.initial_joints import initial_positions
 
@@ -85,9 +86,12 @@ class Control:
         """
         del robot_model  # control plane is URDF-driven; controller types are decided in the CM
         joint_prims = self._joint_prims()
-        for joint_name, position in initial_positions(self.urdf_path).items():
+        positions = initial_positions(self.urdf_path)
+        for joint_name, position in positions.items():
             if (joint_prim := joint_prims.get(joint_name)) is not None:
                 _set_initial(joint_prim, position)
+        if positions:
+            standing.register(self.target_prim_path, positions)
         return self._dispatch_bridge()
 
     def _joint_prims(self) -> dict[str, Usd.Prim]:

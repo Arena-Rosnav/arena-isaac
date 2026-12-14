@@ -1,5 +1,6 @@
 import math
 import os
+import typing
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 
@@ -28,6 +29,13 @@ def _snap_rate(rate: float) -> float:
     """Snap to the nearest divisor of the render rate."""
     hz = _render_hz()
     return float(min((d for d in range(1, hz + 1) if hz % d == 0), key=lambda d: abs(d - rate)))
+
+
+class CameraTopics(typing.NamedTuple):
+    info: str
+    image: str | None = None
+    depth: str | None = None
+    points: str | None = None
 
 
 class SensorCamera(SensorBase):
@@ -143,6 +151,10 @@ class SensorCamera(SensorBase):
 
         camera_topic = join_topic(base_topic, self.name)
         return camera_topic + '/image', camera_topic + '/camera_info'
+
+    def topics(self, base_topic: str) -> CameraTopics:
+        image, info = self._resolve_topics(base_topic)
+        return CameraTopics(info, image)
 
     def publish(self, base_topic: str) -> tuple[str, str, str, int, int]:
         if self.prim_path is None or self.camera is None:
@@ -357,6 +369,10 @@ class SensorCameraRGBD(SensorCamera):
             join_topic(base_topic, outputs['pointcloud']),
         )
 
+    def topics(self, base_topic: str) -> CameraTopics:
+        image, info, depth, points = self._resolve_topics(base_topic)
+        return CameraTopics(info, image, depth, points)
+
     def publish(self, base_topic: str) -> tuple[str, str, str, int, int]:
         if self.prim_path is None or self.camera is None:
             raise RuntimeError('Camera not simulated. Call simulate() first.')
@@ -385,6 +401,10 @@ class SensorCameraDepth(SensorCamera):
             join_topic(base_topic, outputs['camera_info']),
             join_topic(base_topic, outputs['pointcloud']),
         )
+
+    def topics(self, base_topic: str) -> CameraTopics:
+        depth, info, points = self._resolve_topics(base_topic)
+        return CameraTopics(info, depth=depth, points=points)
 
     def publish(self, base_topic: str) -> tuple[str, str, str, int, int]:
         if self.prim_path is None or self.camera is None:

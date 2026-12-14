@@ -70,11 +70,11 @@ class ViewportNode:
         node.create_subscription(LockstepStatus, "/arena/state/lockstep", self._cb_lockstep, LATCHED_QOS)
 
         self._captures = CaptureQueue()
-        self._side_node = rclpy.node.Node("arena_viewport_side")
+        self._side_node = rclpy.node.Node("arena_viewport_side", context=node.context)
         self._side_node.create_service(ViewportCapture, f"{NAMESPACE}/capture", self._cb_capture)
         self._tf = tf2_ros.Buffer()
         self._tf_listener = tf2_ros.TransformListener(self._tf, self._side_node, spin_thread=False)
-        executor = rclpy.executors.SingleThreadedExecutor()
+        executor = rclpy.executors.SingleThreadedExecutor(context=node.context)
         executor.add_node(self._side_node)
         threading.Thread(target=executor.spin, name="viewport_side", daemon=True).start()
 

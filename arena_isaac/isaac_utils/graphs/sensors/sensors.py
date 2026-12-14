@@ -74,7 +74,7 @@ class Sensors:
     def _spawn_sensor(self, sensor: ET.Element, sensor_type: str, sensor_name: str, reference: str, links: set[str]) -> SensorBase | None:
         """Build, simulate and publish one URDF sensor, None when the type is unsupported."""
 
-        if render_only.ENABLED and sensor_type != 'camera':
+        if render_only.ENABLED and sensor_type not in render_only.SENSOR_TYPES:
             return None
 
         pose = list(map(float, sensor.findtext('./pose', '0 0 0 0 0 0').split(' ')))
@@ -141,6 +141,9 @@ class Sensors:
         created.simulate(self.prim_path)
         if render_only.ENABLED and isinstance(created, SensorCamera):
             render_only.register_camera(created, self.robot_base_topic)
+            return created
+        if render_only.ENABLED and isinstance(created, SensorLidar):
+            render_only.register_lidar(created, self.robot_base_topic)
             return created
         created.publish(self.robot_base_topic)
         return created

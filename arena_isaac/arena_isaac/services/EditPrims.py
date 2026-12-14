@@ -11,7 +11,7 @@ from .utils import Service, on_exception
 
 
 @on_exception(False)
-def move_prim(name: str, pose: Pose) -> bool:
+def move_prim(name: str, pose: Pose, stand: bool) -> bool:
     prim_path = world_path(name)
     translation = geom.Translation.parse(pose.position)
     rotation = geom.Rotation.parse(pose.orientation)
@@ -21,6 +21,7 @@ def move_prim(name: str, pose: Pose) -> bool:
         prim_path=prim_path,
         translation=translation,
         rotation=rotation,
+        stand=stand,
     )
     follow_root(name, pose)
 
@@ -48,7 +49,7 @@ def edit_prims_callback(request: EditPrims.Request, response: EditPrims.Response
     results = (True for _ in request.prims)
 
     if request.pose:
-        results = (a and b for a, b in zip(results, map(move_prim, (p.name for p in request.prims), (p.pose for p in request.prims)), strict=True))
+        results = (a and b for a, b in zip(results, map(move_prim, (p.name for p in request.prims), (p.pose for p in request.prims), (request.stand for _ in request.prims)), strict=True))
 
     if request.scale:
         results = (a and b for a, b in zip(results, map(scale_prim, (p.name for p in request.prims), (p.scale for p in request.prims)), strict=True))

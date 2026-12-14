@@ -24,13 +24,13 @@ The bridge logs one `topic_bridge: position drive <joint> kp=... kd=... max_forc
 
 ## Render only
 
-`render_only:=true` (from `render:=isaac`, see the
+`render_only:=true` (from `sim:=isaac` with another `sim.physics`, see the
 [sim README](../arena_runtime/arena_runtime/arena_runtime/sim/README.md#split-rendering))
 runs Isaac Sim as the renderer of another simulator,
 `isaac_utils/utils/render_only.py`. The timeline plays without a physics
 callback, `/clock` is not published, every prim a spawn adds loses its rigid
-body, collision, joint and articulation APIs, and only camera sensors are
-created. Each pose packet from `/isaac/render/poses` is written to the Fabric
+body, collision, joint and articulation APIs, and only `camera`, `depth_camera`,
+`rgbd_camera` and `gpu_lidar` sensors are created. Each pose packet from `/isaac/render/poses` is written to the Fabric
 `omni:fabric:localMatrix` of its prims (`render_write:=usd` writes the USD
 xform ops instead), pedestrians are skinned at the packet's stamp, and one
 `app.update()` renders it. Frames come out one update later, so each update
@@ -38,6 +38,37 @@ remembers the timeline interval it covered and the packet the stage showed,
 and a frame's `ReferenceTime` picks that packet's stamp for the `Image` and
 `CameraInfo` it publishes. `render_sync:=true` renders each packet with a
 synchronous replicator step instead.
+
+Each finished RTX lidar scan goes out as a `LaserScan` on the lidar's scan topic,
+stamped with the packet the stage showed: per beam the median of up to 64 returns
+of the scan plane, `inf` without a return, `-inf` below `range_min`. While its
+points topic has a subscriber, the hits of the same scan also go out there as a
+`PointCloud2`. Every update publishes a JSON line on `isaac/render/stats` with the
+prims written, the `cameras` and `scans` it published, the queued packets and the
+time of each stage.
+
+`render_domains:=7,8,9` renders for several runtimes at once: one rclpy context
+and `isaac` node per ROS domain, each with its own spawn services and
+`isaac/render/poses` queue, and no node in Isaac's own domain. Every update
+writes the head packet of each domain. Each camera and lidar publishes in the
+domain whose spawn created it, stamped with that domain's packet, and each
+pedestrian is skinned at the stamp of its own domain. The `isaac/render/stats`
+line and the viewport services go out only in the first listed domain, so only
+its runtime steers the GUI camera. The `packets` field counts the domains whose
+packet the update wrote. Empty serves Isaac's own domain.
+
+## Clock
+
+Isaac publishes `/clock` every `sim.dt.ros` of sim time, on the last frame of
+every step request, and at every pause. Render-only Isaac publishes no `/clock`.
+
+## Teleports
+
+A robot whose `<ros2_control>` joints declare an `initial_value` registers those
+joint positions in `isaac_utils/utils/standing.py` when its control graph is
+built. Every teleport of its articulation zeroes its velocities and restores those
+positions and their drive targets, so a legged robot lands standing. Deleting the
+robot forgets them.
 
 ## Removing robots
 
