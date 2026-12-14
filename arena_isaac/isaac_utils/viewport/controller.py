@@ -234,6 +234,11 @@ class ViewportController:
     def tracked_entity(self) -> str:
         return self._ref_entity
 
+    @property
+    def at_entity_origin(self) -> bool:
+        """The camera rides a resolved tracked entity at its origin, as on a pedestrian's eyes."""
+        return self._ref_target is not None and self._local_set and math.dist(self._local.position, ORIGIN) < 1e-6
+
     def set_reference_target(self, pose: Pose | None) -> None:
         """Feed the tracked entity's world pose, sampled once per frame."""
         self._ref_target = pose
@@ -340,6 +345,10 @@ class ViewportController:
             # forget the applied pose so the next drive snaps from where the camera is
             self._applied = None
         return Frame(self._applied, fov, clip_near, projection)
+
+    def applied_instead(self, pose: Pose) -> None:
+        """Record the pose the backend applied in place of the frame's, so the manual-move check compares against it."""
+        self._applied = pose
 
     @staticmethod
     def _moved(a: Pose, b: Pose) -> bool:

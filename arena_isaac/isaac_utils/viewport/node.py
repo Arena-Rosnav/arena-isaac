@@ -23,9 +23,9 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from viewport_control_msgs.msg import ViewportView
 from viewport_control_msgs.srv import ViewportCapture, ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
 
-from isaac_utils.utils import map_offsets
+from isaac_utils.utils import clearance, map_offsets
 
-from .backend import CameraBackend, entity_pose
+from .backend import CameraBackend, EyeBlockers, entity_pose
 from .capture import TIMEOUT_S, CaptureQueue, CaptureRequest
 from .controller import Keyframe, Pose, ViewportController
 
@@ -37,6 +37,7 @@ NAMESPACE = "/arena/viewport"
 POSE_FRAME = "map"
 # ~10 Hz at 60 fps
 PUBLISH_EVERY_N_FRAMES = 6
+EYE_REPORT_FRAMES = 300
 
 # deep enough that every keyframe reaches the buffer, not just the latest
 STREAM_QOS = QoSProfile(depth=64, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
@@ -61,6 +62,10 @@ class ViewportNode:
         self._warned_entity = ""
         self._resolved_entity = ""
         self._ungated_run = False
+        self._clip_near: float | None = None
+        self._near_applied: float | None = None
+        self._eye_frames = self._eye_pulled = self._eye_shortened = 0
+        self._blockers = EyeBlockers()
 
         node.create_service(ViewportSetView, f"{NAMESPACE}/set_view", self._cb_set_view)
         node.create_service(ViewportSetReferenceFrame, f"{NAMESPACE}/set_reference_frame", self._cb_set_reference_frame)
@@ -166,6 +171,28 @@ class ViewportNode:
             self._node.get_logger().info(f"tracking '{entity}' via {source}, now at ({x:.2f}, {y:.2f}, {z:.2f})")
         self._controller.set_reference_target(pose)
 
+    def _clear_eye(self, pose: Pose) -> Pose:
+        """Pull an eye camera out of the colliders in front of it and shorten its near clip to the room left around it."""
+        forward = clearance.heading(pose.orientation)
+        eye = clearance.pulled_eye(pose.position, forward, self._blockers.raycast) if forward is not None else pose.position
+        hfov = self._backend.hfov()
+        shortened = False
+        if self._clip_near is not None and hfov is not None:
+            reach = clearance.near_reach(hfov)
+            near = clearance.clear_near(self._clip_near, clearance.free_radius(eye, self._clip_near * reach, self._blockers.overlaps), reach)
+            shortened = near < self._clip_near
+            if self._near_applied is None or abs(near - self._near_applied) > 1e-3:
+                self._backend.set_clip_near(near)
+                self._near_applied = near
+        self._eye_frames += 1
+        self._eye_pulled += eye != pose.position
+        self._eye_shortened += shortened
+        if self._eye_frames == EYE_REPORT_FRAMES:
+            if self._eye_pulled or self._eye_shortened:
+                self._node.get_logger().info(f"eye camera kept clear of colliders in the last {EYE_REPORT_FRAMES} frames: pulled back in {self._eye_pulled}, near clip shortened in {self._eye_shortened}, last by {self._blockers.last or 'none'}")
+            self._eye_frames = self._eye_pulled = self._eye_shortened = 0
+        return Pose(eye, pose.orientation)
+
     @property
     def capture_due(self) -> bool:
         """A capture is past its sim-time gate and no ungated lockstep run can step the sim under it."""
@@ -195,8 +222,18 @@ class ViewportNode:
             self._backend.set_hfov(frame.fov)
         if frame.clip_near != 0.0:
             self._backend.set_clip_near(frame.clip_near)
+            self._clip_near = frame.clip_near if frame.clip_near > 0.0 else None
+            self._near_applied = self._clip_near
         if frame.pose is not None:
-            self._backend.set_world_pose(frame.pose)
+            if self._controller.at_entity_origin:
+                pose = self._clear_eye(frame.pose)
+                self._controller.applied_instead(pose)
+            else:
+                pose = frame.pose
+                if self._near_applied != self._clip_near and self._clip_near is not None:
+                    self._backend.set_clip_near(self._clip_near)
+                    self._near_applied = self._clip_near
+            self._backend.set_world_pose(pose)
 
         self._frames += 1
         if self._frames % PUBLISH_EVERY_N_FRAMES:

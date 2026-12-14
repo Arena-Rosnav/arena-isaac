@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import math
+
 import carb
+import omni.usd
 from omni.kit.viewport.utility import get_active_viewport
-from pxr import Gf, Usd, UsdGeom
+from omni.physx import get_physx_scene_query_interface
+from omni.physx.bindings._physx import OverlapHit, RaycastHit
+from pxr import Gf, Usd, UsdGeom, UsdSkel
 
 from isaac_utils.utils import camera as camera_attrs
 from isaac_utils.utils.prim import resolve_prim
 
-from .controller import Pose, Quat, q_conj, q_mul
+from .controller import Pose, Quat, Vec3, q_conj, q_mul
 
 # Body (+X forward, +Z up) -> USD camera (-Z forward, +Y up).
 _USD_FROM_BODY: Quat = (0.5, 0.5, -0.5, -0.5)
@@ -21,6 +26,50 @@ def _to_usd(orientation: Quat) -> Quat:
 
 def _from_usd(orientation: Quat) -> Quat:
     return q_mul(orientation, q_conj(_USD_FROM_BODY))
+
+
+class EyeBlockers:
+    """Scene queries for an eye camera that see every collider but those of skinned characters, the walkers themselves."""
+
+    def __init__(self) -> None:
+        self._skinned: dict[str, bool] = {}
+        self.last = ""
+
+    def _blocks(self, collision: str) -> bool:
+        if collision not in self._skinned:
+            prim = omni.usd.get_context().get_stage().GetPrimAtPath(collision)
+            while prim.IsValid() and not prim.IsPseudoRoot() and not prim.IsA(UsdSkel.Root):
+                prim = prim.GetParent()
+            self._skinned[collision] = prim.IsValid() and prim.IsA(UsdSkel.Root)
+        if self._skinned[collision]:
+            return False
+        self.last = collision
+        return True
+
+    def raycast(self, origin: Vec3, direction: Vec3, distance: float) -> float | None:
+        """Distance to the first blocking collider along a ray, None when it meets none within `distance`."""
+        hits: list[float] = []
+
+        def report(hit: RaycastHit) -> bool:
+            if self._blocks(hit.collision):
+                hits.append(float(hit.distance))
+            return True
+
+        get_physx_scene_query_interface().raycast_all(carb.Float3(*origin), carb.Float3(*direction), distance, report)
+        return min(hits, default=None)
+
+    def overlaps(self, center: Vec3, radius: float) -> bool:
+        """Whether a sphere touches any blocking collider."""
+        found: list[bool] = []
+
+        def report(hit: OverlapHit) -> bool:
+            if self._blocks(hit.collision):
+                found.append(True)
+                return False
+            return True
+
+        get_physx_scene_query_interface().overlap_sphere(radius, carb.Float3(*center), report, False)
+        return bool(found)
 
 
 def entity_pose(entity: str) -> Pose | None:
@@ -122,6 +171,13 @@ class CameraBackend:
         stage = camera.GetPrim().GetStage()
         with Usd.EditContext(stage, stage.GetSessionLayer()):
             attr.Set(Gf.Vec2f(clip_near if clip_near > 0.0 else self._default_clip_near, far))
+
+    def hfov(self) -> float | None:
+        """The horizontal field of view in radians, None without a camera."""
+        camera = self._usd_camera()
+        if camera is None:
+            return None
+        return 2.0 * math.atan(float(camera.GetHorizontalApertureAttr().Get()) / (2.0 * float(camera.GetFocalLengthAttr().Get())))
 
     def set_projection(self, projection: str) -> None:
         camera = self._usd_camera()
