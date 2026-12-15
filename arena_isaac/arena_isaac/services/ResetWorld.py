@@ -2,6 +2,7 @@ import omni.kit.commands as commands
 import omni.usd
 from isaacsim_msgs.srv import ResetWorld
 
+from arena_isaac.dynamic_prims import dynamic_prims
 from arena_isaac.moving import moving_boxes
 from isaac_utils.utils import map_offsets, weld
 from isaac_utils.utils.path import world_path
@@ -19,6 +20,7 @@ def reset_world() -> bool:
     for name in _ENVIRONMENT_ROOTS:
         root = world_path(name)
         moving_boxes.forget_under(root)
+        dynamic_prims.forget_under(root)
         map_offsets.forget_under(root)
         for target in resolve_paths(root):
             commands.execute("DeletePrims", paths=[target])

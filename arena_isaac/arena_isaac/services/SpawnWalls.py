@@ -1,10 +1,12 @@
 import math
 
+import carb
 import numpy as np
 from isaacsim_msgs.msg import Wall
 from isaacsim_msgs.srv import SpawnWalls
 from pxr import Sdf, UsdGeom, UsdPhysics
 
+from arena_isaac.dynamic_prims import dynamic_prims
 from arena_isaac.moving import moving_boxes
 from isaac_utils.utils.geom import Rotation, Scale, Translation
 from isaac_utils.utils.material import Material, PhysicsParams
@@ -18,7 +20,12 @@ from .utils import Service, on_exception
 @on_exception(False)
 def wall_spawner(wall: Wall) -> bool:
 
+    if wall.dynamic and wall.mass <= 0.0:
+        carb.log_error(f"arena: dynamic cube {wall.name} not spawned, mass {wall.mass} is not positive")
+        return False
+
     prim_path = world_path(wall.name)
+    solid = wall.solid or wall.dynamic
     thickness = wall.thickness
 
     start = Translation.parse(wall.start).Vec3d()
@@ -41,13 +48,13 @@ def wall_spawner(wall: Wall) -> bool:
         position=position,
         scale=Scale(length, thickness, end[2] - start[2]),
         rotation=rotation,
-        collide=wall.solid,
+        collide=solid,
     )
 
     if material := Material.from_msg(wall.material):
         material.bind_to(prim_path)
 
-    if wall.solid:
+    if solid:
         Material.physics(
             parent_prim_path=world_path(),
             key='ground_default',
@@ -65,7 +72,13 @@ def wall_spawner(wall: Wall) -> bool:
     if not wall.shadows:
         primvars.CreatePrimvar('doNotCastShadows', Sdf.ValueTypeNames.Bool).Set(True)
 
-    if not wall.is_static:
+    if wall.dynamic:
+        prim = stage.GetPrimAtPath(prim_path)
+        UsdPhysics.RigidBodyAPI.Apply(prim).CreateKinematicEnabledAttr(False)
+        UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(wall.mass)
+        UsdPhysics.MeshCollisionAPI.Apply(prim).CreateApproximationAttr(UsdPhysics.Tokens.convexHull)
+        dynamic_prims.add(prim_path, wall.name)
+    elif not wall.is_static:
         prim = stage.GetPrimAtPath(prim_path)
         UsdPhysics.RigidBodyAPI.Apply(prim).CreateKinematicEnabledAttr(True)
         UsdPhysics.MeshCollisionAPI.Apply(prim).CreateApproximationAttr(UsdPhysics.Tokens.convexHull)
