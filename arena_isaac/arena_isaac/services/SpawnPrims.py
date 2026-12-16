@@ -2,17 +2,34 @@ import carb
 import numpy as np
 from isaacsim_msgs.msg import Prim
 from isaacsim_msgs.srv import SpawnPrims
+from pxr import Usd, UsdGeom, UsdPhysics
 
+from arena_isaac.dynamic_prims import dynamic_prims
 from isaac_utils.utils import geom, light, prim
 from isaac_utils.utils.path import world_path
 
 from .utils import Service, on_exception
 
 
+def _make_dynamic(root: Usd.Prim, mass: float) -> None:
+    for child in Usd.PrimRange(root):
+        if not child.IsA(UsdGeom.Mesh):
+            continue
+        UsdPhysics.CollisionAPI.Apply(child)
+        approximation = UsdPhysics.MeshCollisionAPI.Apply(child).CreateApproximationAttr()
+        if approximation.Get() in (None, UsdPhysics.Tokens.none):
+            approximation.Set(UsdPhysics.Tokens.convexHull)
+    UsdPhysics.RigidBodyAPI.Apply(root).CreateKinematicEnabledAttr(False)
+    UsdPhysics.MassAPI.Apply(root).CreateMassAttr(mass)
+
+
 @on_exception(False)
 def prim_importer(prim_msg: Prim) -> bool:
     name = prim_msg.name
-    if not prim_msg.is_static:
+    if prim_msg.dynamic and prim_msg.mass <= 0.0:
+        carb.log_error(f"arena: dynamic prim {name} not spawned, mass {prim_msg.mass} is not positive")
+        return False
+    if not prim_msg.dynamic and not prim_msg.is_static:
         carb.log_warn(f"arena: prim {name} not spawned, USD models cannot be kinematic movers")
         return False
     usd_path = prim_msg.usd_path
@@ -29,6 +46,9 @@ def prim_importer(prim_msg: Prim) -> bool:
     if spawned:
         light.demote_emission(spawned)
         light.bind_glow()
+    if spawned and prim_msg.dynamic:
+        _make_dynamic(spawned, prim_msg.mass)
+        dynamic_prims.add(world_path(name), name)
 
     return True
 

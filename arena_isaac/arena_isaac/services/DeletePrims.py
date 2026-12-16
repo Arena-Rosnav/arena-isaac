@@ -3,6 +3,7 @@ import omni.kit.commands as commands
 import omni.usd
 from isaacsim_msgs.srv import DeletePrims
 
+from arena_isaac.dynamic_prims import dynamic_prims
 from arena_isaac.moving import moving_boxes
 from isaac_utils.managers import entity_lifecycle
 from isaac_utils.utils import geom, map_offsets, weld
@@ -18,6 +19,7 @@ def delete_prim(name: str) -> bool:
 
     entity_lifecycle.destroy_under(target)
     moving_boxes.forget_under(target)
+    dynamic_prims.forget_under(target)
     weld.forget_under(target)
     map_offsets.forget_under(target)
 

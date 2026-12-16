@@ -13,3 +13,5 @@ bool shadows true
 geometry_msgs/Vector3 velocity
 # false spawns a kinematic box carried at velocity
 bool is_static true
+bool dynamic   # free rigid body physics moves, poses on /isaac/object_poses
+float64 mass   # kg of a dynamic prim

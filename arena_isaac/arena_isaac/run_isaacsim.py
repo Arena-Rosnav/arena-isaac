@@ -172,8 +172,10 @@ from isaacsim_msgs.srv import SetLoopRates, StepSimulation
 from peds import runtime as pedestrian_runtime
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rosgraph_msgs.msg import Clock
+from tf2_msgs.msg import TFMessage
 
 from arena_isaac import run_after_tick_queue
+from arena_isaac.dynamic_prims import dynamic_prims
 from arena_isaac.moving import moving_boxes
 from arena_isaac.services import services, subscriptions
 
@@ -510,6 +512,7 @@ def _physics_tick(dt: float) -> None:
     pedestrian_runtime.tick(dt)
     moving_boxes.tick(dt)
     weld.tick()
+    dynamic_prims.tick(dt)
     hold.tick()
 
 
@@ -579,6 +582,8 @@ def main(args: list[str] | None = None):
             subscription.create(node, qos_profile=QoSProfile(depth=10))
 
     if not RENDER_ONLY:
+        dynamic_prims.publisher = controller.create_publisher(TFMessage, "/isaac/object_poses", QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE))
+        dynamic_prims.clock = lambda: controller._last_clock
         PublishTime('/World/publish_time')
     world.reset()
     if PHYSICS_ENGINE == "newton":
