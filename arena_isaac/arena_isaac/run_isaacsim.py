@@ -183,7 +183,7 @@ from arena_isaac.services import services, subscriptions
 from isaac_utils.graphs import rebuild_graphs, renew_physics_views, set_exchange_step
 from isaac_utils.graphs.control import release
 from isaac_utils.graphs.time import PublishTime
-from isaac_utils.utils import loop_rates, render_only, weld
+from isaac_utils.utils import hold, loop_rates, render_only, weld
 from isaac_utils.utils.material import Material, PhysicsParams
 from isaac_utils.utils.path import world_path
 
@@ -513,6 +513,7 @@ def _physics_tick(dt: float) -> None:
     moving_boxes.tick(dt)
     weld.tick()
     dynamic_prims.tick(dt)
+    hold.tick()
 
 
 def _run_deferred() -> None:
