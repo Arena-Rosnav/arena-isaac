@@ -14,7 +14,7 @@ from isaacsim.core.utils.rotations import euler_angles_to_quat, quat_to_euler_an
 from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 from isaac_utils.graphs import physics_engine
-from isaac_utils.utils import render_only, standing
+from isaac_utils.utils import hold, render_only, standing
 from isaac_utils.utils.prim import resolve_paths, resolve_prim
 
 _robot_articulation_registry: dict[str, str] = {}
@@ -44,7 +44,9 @@ def unregister_robot(prim_path: str):
     normalized_path = _normalize_prim_path(prim_path)
 
     with _robot_articulation_registry_lock:
-        standing.unregister(_robot_articulation_registry.get(normalized_path, normalized_path))
+        articulation_path = _robot_articulation_registry.get(normalized_path, normalized_path)
+        standing.unregister(articulation_path)
+        hold.release(articulation_path)
         _robot_articulation_registry.pop(normalized_path, None)
         _robot_root_offsets.pop(normalized_path, None)
         to_remove = [robot_path for robot_path, articulation_path in _robot_articulation_registry.items() if articulation_path == normalized_path]
@@ -243,6 +245,7 @@ def move(
     rotation: Rotation | None = None,
     local: bool = False,
     stand: bool = False,
+    held: bool = False,
 ):
     with _robot_articulation_registry_lock:
         offset = _robot_root_offsets.get(_normalize_prim_path(prim_path))
@@ -271,6 +274,10 @@ def move(
         quat = root.ExtractRotationQuat().GetNormalized()
         positions = np.array([list(root.ExtractTranslation())])
         orientations = np.array([[quat.GetReal(), *quat.GetImaginary()]])
+
+    hold.release(prim_path)
+    if held and positions is not None and orientations is not None:
+        hold.attach(prim_path, positions, orientations)
 
     def write(target: Articulation | RigidPrim | XformPrim) -> None:
         if local:
