@@ -2,7 +2,7 @@ import omni.graph.core as og
 import omni.usd
 
 from isaac_utils.graphs import Graph, physics_engine
-from isaac_utils.graphs.transform import base_pose
+from isaac_utils.graphs.transform import base_pose, base_twist
 from isaac_utils.utils import map_offsets
 
 GRAPH = 'odom_publisher'
@@ -69,7 +69,15 @@ def odom(
 
     if odom_topic:
         publish_odom_topic = graph.node('publish_odom_topic', 'isaacsim.ros2.bridge.ROS2PublishOdometry')
-        base.connect('execOut', publish_odom_topic, 'execIn')
+        twist = base_twist(graph, 'base_link_twist')
+        base.connect('execOut', twist, 'execIn')
+        base.connect('translation', twist, 'translation')
+        base.connect('quaternion', twist, 'quaternion')
+        read_simulation_time.connect('simulationTime', twist, 'time')
+        twist.connect('execOut', publish_odom_topic, 'execIn')
+        twist.connect('linear', publish_odom_topic, 'linearVelocity')
+        twist.connect('angular', publish_odom_topic, 'angularVelocity')
+        publish_odom_topic.attribute('publishRawVelocities', True)
         read_simulation_time.connect('simulationTime', publish_odom_topic, 'timeStamp')
         publish_odom_topic.attribute('topicName', odom_topic)
         publish_odom_topic.attribute('odomFrameId', odom_frame_id)

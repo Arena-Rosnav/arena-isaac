@@ -56,6 +56,65 @@ def compute(db):
 """
 
 
+_BASE_TWIST_SCRIPT = """
+import math
+
+TELEPORT_SPEED = 20.0
+
+
+def _in_frame(q, v):
+    x, y, z, w = -q[0], -q[1], -q[2], q[3]
+    tx = 2.0 * (y * v[2] - z * v[1])
+    ty = 2.0 * (z * v[0] - x * v[2])
+    tz = 2.0 * (x * v[1] - y * v[0])
+    return [
+        v[0] + w * tx + (y * tz - z * ty),
+        v[1] + w * ty + (z * tx - x * tz),
+        v[2] + w * tz + (x * ty - y * tx),
+    ]
+
+
+def _turn(a, b):
+    ax, ay, az, aw = -a[0], -a[1], -a[2], a[3]
+    bx, by, bz, bw = b
+    v = [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+    ]
+    w = aw * bw - ax * bx - ay * by - az * bz
+    if w < 0.0:
+        v, w = [-c for c in v], -w
+    sine = math.sqrt(sum(c * c for c in v))
+    angle = 2.0 * math.atan2(sine, w)
+    return [c / sine * angle if sine > 0.0 else 0.0 for c in v]
+
+
+def setup(db):
+    db.per_instance_state.last = None
+
+
+def compute(db):
+    now = float(db.inputs.time)
+    t = [float(v) for v in db.inputs.translation]
+    q = [float(v) for v in db.inputs.quaternion]
+    last = db.per_instance_state.last
+    if last is not None and now == last[0]:
+        return True
+    db.per_instance_state.last = (now, t, q)
+    linear = angular = [0.0, 0.0, 0.0]
+    if last is not None and now > last[0]:
+        dt = now - last[0]
+        moved = [(b - a) / dt for a, b in zip(last[1], t)]
+        turned = [c / dt for c in _turn(last[2], q)]
+        if max(math.hypot(*moved), math.hypot(*turned)) < TELEPORT_SPEED:
+            linear, angular = _in_frame(q, moved), turned
+    db.outputs.linear = linear
+    db.outputs.angular = angular
+    return True
+"""
+
+
 def base_pose(graph: Graph, name: str, offset_translation: list[float], offset_orientation: list[float], body_is_matrix: bool = True) -> _Node:
     """ScriptNode: base-link world pose = the tracked body's live pose times the
     constant body->base offset. xyzw quaternions.
@@ -74,4 +133,16 @@ def base_pose(graph: Graph, name: str, offset_translation: list[float], offset_o
     node.attribute('offset_translation', offset_translation)
     node.attribute('offset_orientation', offset_orientation)
     node.attribute('script', _BASE_POSE_SCRIPT)
+    return node
+
+
+def base_twist(graph: Graph, name: str) -> _Node:
+    """ScriptNode: linear and angular velocity in the base frame between consecutive poses, zero across a teleport."""
+    node = graph.node(name, 'omni.graph.scriptnode.ScriptNode')
+    node.create_attribute('inputs:time', 'double')
+    node.create_attribute('inputs:translation', 'vectord[3]')
+    node.create_attribute('inputs:quaternion', 'quatd[4]')
+    node.create_attribute('outputs:linear', 'vectord[3]')
+    node.create_attribute('outputs:angular', 'vectord[3]')
+    node.attribute('script', _BASE_TWIST_SCRIPT)
     return node
