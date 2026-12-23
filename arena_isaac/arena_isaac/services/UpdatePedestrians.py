@@ -15,7 +15,7 @@ def update_pedestrian(pedestrian: Pedestrian, stamp_sec: float) -> int:
         (pedestrian.twist.linear.x, pedestrian.twist.linear.y),
         pedestrian.animation_state,
         list(pedestrian.body.joints),
-        [tuple(q) for q in np.frombuffer(pedestrian.body.rotations, dtype=np.float32).reshape(-1, 4).tolist()],
+        [(float(x), float(y), float(z), float(w)) for x, y, z, w in np.frombuffer(pedestrian.body.rotations, dtype=np.float32).reshape(-1, 4).tolist()],
         (pedestrian.body.root_offset.x, pedestrian.body.root_offset.y, pedestrian.body.root_offset.z),
         list(pedestrian.joint_state.name),
         list(pedestrian.joint_state.position),
@@ -39,15 +39,18 @@ def update_pedestrians_msg(msg: PedestrianFrame) -> None:
     linear = np.frombuffer(msg.linear, dtype=np.float64).reshape(count, 3)
     joints = list(msg.joints)
     rotations = np.frombuffer(msg.body_rotations, dtype=np.float32).reshape(count, len(joints), 4)
-    posed = ~np.isnan(rotations).any(axis=2)
+    posed = ~np.asarray(np.isnan(rotations).any(axis=2))
     root_offset = np.frombuffer(msg.body_root_offset, dtype=np.float32).reshape(count, 3)
     driven_offset = msg.driven_offset
+    names = list(msg.name)
+    driven_names = list(msg.driven_name)
+    driven_positions = list(msg.driven_position)
 
     @on_exception(False)
     def update_row(i: int) -> bool:
         keep = posed[i]
         return runtime.update(
-            msg.name[i],
+            names[i],
             tuple(position[i].tolist()),
             tuple(orientation[i].tolist()),
             (float(linear[i, 0]), float(linear[i, 1])),
@@ -55,8 +58,8 @@ def update_pedestrians_msg(msg: PedestrianFrame) -> None:
             [joint for joint, posed_joint in zip(joints, keep, strict=True) if posed_joint],
             [tuple(q) for q in rotations[i][keep].tolist()],
             tuple(root_offset[i].tolist()),
-            list(msg.driven_name[driven_offset[i] : driven_offset[i + 1]]),
-            list(msg.driven_position[driven_offset[i] : driven_offset[i + 1]]),
+            driven_names[driven_offset[i] : driven_offset[i + 1]],
+            driven_positions[driven_offset[i] : driven_offset[i + 1]],
             stamp_sec,
         )
 

@@ -83,11 +83,12 @@ class MovingBoxes:
     def _show(self) -> None:
         """Author every box's pose on its prim, the pose the renderer draws."""
         try:
-            if self._shown is None or self._shown_revision != self._boxes.revision:
-                self._shown = XformPrim(list(self._boxes.paths))
+            shown = self._shown
+            if shown is None or self._shown_revision != self._boxes.revision:
+                shown = self._shown = XformPrim(list(self._boxes.paths))
                 self._shown_revision = self._boxes.revision
             rows = self._boxes.transforms(self._boxes.paths)
-            self._shown.set_world_poses(rows[:, :3], rows[:, [6, 3, 4, 5]])
+            shown.set_world_poses(rows[:, :3], rows[:, [6, 3, 4, 5]])
         except Exception as error:
             self._shown = None
             if self._warned != self._boxes.revision:

@@ -181,7 +181,7 @@ def packet_env(packet: TFMessage) -> str:
     """The env of the prims a non-empty packet places."""
     from isaac_utils.utils.path import world_path
 
-    head = packet.transforms[0]
+    head = next(iter(packet.transforms))
     return env_of(world_path(head.child_frame_id if head.header.frame_id == WORLD else head.header.frame_id))
 
 
@@ -577,7 +577,7 @@ class Mirror:
         t1 = time.perf_counter()
         now = 0.0
         for owner, packet in heads:
-            stamp = packet.transforms[0].header.stamp
+            stamp = next(iter(packet.transforms)).header.stamp
             now = stamp.sec + stamp.nanosec * 1e-9
             last = self._last_stamp.get(owner)
             if last is not None and now > last:

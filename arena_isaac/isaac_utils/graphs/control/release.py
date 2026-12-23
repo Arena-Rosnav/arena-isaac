@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import functools
 import math
 
 import carb
 import numpy as np
 import rclpy.node
 import sensor_msgs.msg
+from rclpy.subscription import Subscription
 
 _pending: list[tuple[str, str, list[str]]] = []
 _released: set[str] = set()
-_subscriptions: dict[str, object] = {}
+_subscriptions: dict[str, Subscription] = {}
 
 
 def hold(topic: str, articulation_path: str, joints: list[str]) -> None:
@@ -28,7 +30,7 @@ def attach(node: rclpy.node.Node) -> None:
     """Subscribe the pending holds on ``node``."""
     while _pending:
         topic, path, joints = _pending.pop()
-        _subscriptions[path] = node.create_subscription(sensor_msgs.msg.JointState, topic, lambda msg, path=path, joints=joints, node=node: _release(node, path, joints, msg), 10)
+        _subscriptions[path] = node.create_subscription(sensor_msgs.msg.JointState, topic, functools.partial(_release, node, path, joints), 10)
 
 
 def _release(node: rclpy.node.Node, path: str, joints: list[str], msg: sensor_msgs.msg.JointState) -> None:

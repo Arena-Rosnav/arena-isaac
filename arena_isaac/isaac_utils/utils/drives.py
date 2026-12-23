@@ -48,7 +48,7 @@ def joint_drives(root: ET.Element) -> dict[str, JointDrive]:
             interfaces = {cmd.get('name') for cmd in joint.findall('command_interface')}
             kind = 'effort' if 'effort' in interfaces else 'position' if 'position' in interfaces else None
             params = {p.get('name'): (p.text or '').strip() for p in joint.findall('param')}
-            if kind is None or types.get(name) not in ('revolute', 'continuous', 'prismatic') or not {'kp', 'kd', 'effort'} <= params.keys():
+            if name is None or kind is None or types.get(name) not in ('revolute', 'continuous', 'prismatic') or not {'kp', 'kd', 'effort'} <= params.keys():
                 continue
             drives[name] = JointDrive(float(params['kp']), float(params['kd']), float(params['effort']), types[name] != 'prismatic', kind)
     return drives

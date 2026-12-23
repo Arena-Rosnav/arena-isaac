@@ -581,6 +581,7 @@ def main(args: list[str] | None = None):
     sim = SimulationContext()
 
     IsaacController.wait_for_bridge()
+    owners: dict[int | None, IsaacController]
     if RENDER_DOMAINS:
         owners = {domain: _domain_controller(domain) for domain in RENDER_DOMAINS}
     else:

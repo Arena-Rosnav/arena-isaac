@@ -78,10 +78,11 @@ class DynamicPrims:
 
     def _publish(self, transforms: np.ndarray) -> None:
         clock = self.clock()
-        if clock is None:
+        publisher = self.publisher
+        if clock is None or publisher is None:
             return
         sec, nanosec = divmod(round(clock * 1e9), 1_000_000_000)
-        message = TFMessage()
+        stamped_transforms: list[TransformStamped] = []
         for path, row in zip(self._paths, transforms, strict=True):
             name = self._names.get(path)
             if name is None:
@@ -101,9 +102,9 @@ class DynamicPrims:
             stamped.child_frame_id = name
             stamped.transform.translation.x, stamped.transform.translation.y, stamped.transform.translation.z = map(float, position)
             stamped.transform.rotation.x, stamped.transform.rotation.y, stamped.transform.rotation.z, stamped.transform.rotation.w = map(float, orientation)
-            message.transforms.append(stamped)
-        if message.transforms:
-            self.publisher.publish(message)
+            stamped_transforms.append(stamped)
+        if stamped_transforms:
+            publisher.publish(TFMessage(transforms=stamped_transforms))
 
     def _rebuild(self) -> None:
         self._rebuild_queued = False
