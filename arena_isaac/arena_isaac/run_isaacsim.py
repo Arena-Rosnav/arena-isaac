@@ -5,6 +5,8 @@ import typing
 if typing.TYPE_CHECKING:
     from pxr import Sdf, Usd
 
+    from isaac_utils.viewport import ViewportNode
+
 # fmt: off
 
 
@@ -486,6 +488,10 @@ class IsaacController(rclpy.node.Node):
         """The sim time of the last frame, None before the first."""
         return self._last_clock
 
+    @sim_time.setter
+    def sim_time(self, value: float | None) -> None:
+        self._last_clock = value
+
     @property
     def running(self) -> bool:
         return self._pending_steps > 0 or self._running
@@ -535,8 +541,15 @@ def _domain_controller(domain: int) -> IsaacController:
     return IsaacController(context=context)
 
 
-def _render_loop(owners: dict[int | None, IsaacController]) -> None:
+def _render_loop(owners: dict[int | None, IsaacController], viewport: ViewportNode | None) -> None:
     mirror = render_only.Mirror(owners)
+    first, steered = next(iter(owners.items()))
+
+    def drive_viewport() -> None:
+        if viewport is not None:
+            steered.sim_time = mirror.drawn_time(first)
+            viewport.apply()
+
     idle_at = 0.0
     idle_period = 0.05
     while simulation_app.is_running():
@@ -544,9 +557,11 @@ def _render_loop(owners: dict[int | None, IsaacController]) -> None:
             render_only.OWNER = owner
             controller.drain(64)
         if mirror.pending():
+            drive_viewport()
             mirror.render(simulation_app)
             _run_deferred()
         elif time.monotonic() - idle_at > idle_period:
+            drive_viewport()
             idle_period = mirror.idle(simulation_app)
             _run_deferred()
             idle_at = time.monotonic()
@@ -616,7 +631,7 @@ def main(args: list[str] | None = None):
         world.remove_physics_callback('arena/tick')
         world.play()
         try:
-            _render_loop(owners)
+            _render_loop(owners, viewport)
         except KeyboardInterrupt:
             pass
         except Exception:

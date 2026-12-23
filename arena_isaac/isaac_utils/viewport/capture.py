@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import threading
+import time
 from collections.abc import Callable
 
 import attrs
@@ -29,6 +30,7 @@ class CaptureRequest:
     fov: float
     clip_near: float
     min_sim_time: float  # 0 = no constraint
+    submitted_at: float = attrs.field(factory=time.monotonic)
     done: threading.Event = attrs.field(factory=threading.Event)
     image: sensor_msgs.msg.Image | None = None
     message: str = ""

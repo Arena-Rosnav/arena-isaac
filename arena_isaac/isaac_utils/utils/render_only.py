@@ -324,6 +324,10 @@ class Mirror:
             for publisher in self._manifests:
                 publisher.publish(self._string_type(data=json.dumps(manifest)))
 
+    def drawn_time(self, owner: int | None) -> float | None:
+        """The stamp of the last packet drawn for `owner`, None before the first."""
+        return self._last_stamp.get(owner)
+
     def pending(self) -> bool:
         return any(self._packets.values())
 

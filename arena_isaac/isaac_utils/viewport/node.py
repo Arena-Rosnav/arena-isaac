@@ -3,14 +3,15 @@
 Services and topics sit under the global /arena/viewport namespace, the names every
 backend of the contract advertises. Isaac drains them by spin_once from the loop that
 also renders, so no state crosses a thread boundary and nothing needs a mutex. Two
-things live on a second node with its own spinner thread instead: capture, whose
-response is a frame the loop still has to draw (handed over via CaptureQueue), and the
-tf listener a tracked TF frame is resolved through.
+things live on nodes with their own spinner threads instead: capture, whose response is
+a frame the loop still has to draw (handed over via CaptureQueue), and the tf listener a
+tracked TF frame is resolved through, which a blocked capture must not hold up.
 """
 
 from __future__ import annotations
 
 import threading
+import time
 import typing
 
 import geometry_msgs.msg
@@ -20,6 +21,7 @@ import rclpy.time
 import tf2_ros
 from arena_runtime_msgs.msg import LockstepStatus
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from tf2_msgs.msg import TFMessage
 from viewport_control_msgs.msg import ViewportView
 from viewport_control_msgs.srv import ViewportCapture, ViewportSetProjection, ViewportSetReferenceFrame, ViewportSetView
 
@@ -38,10 +40,14 @@ POSE_FRAME = "map"
 # ~10 Hz at 60 fps
 PUBLISH_EVERY_N_FRAMES = 6
 EYE_REPORT_FRAMES = 300
+# wall time a capture waits for the first pose of a newly tracked entity
+REFERENCE_WAIT_S = 10.0
 
 # deep enough that every keyframe reaches the buffer, not just the latest
 STREAM_QOS = QoSProfile(depth=64, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
 LATCHED_QOS = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+TF_QOS = QoSProfile(depth=100, history=HistoryPolicy.KEEP_LAST)
+TF_STATIC_QOS = QoSProfile(depth=100, history=HistoryPolicy.KEEP_LAST, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
 
 def _pose(msg: geometry_msgs.msg.Pose) -> Pose:
@@ -78,10 +84,13 @@ class ViewportNode:
         self._side_node = rclpy.node.Node("arena_viewport_side", context=node.context)
         self._side_node.create_service(ViewportCapture, f"{NAMESPACE}/capture", self._cb_capture)
         self._tf = tf2_ros.Buffer()
-        self._tf_listener = tf2_ros.TransformListener(self._tf, self._side_node, spin_thread=False)
-        executor = rclpy.executors.SingleThreadedExecutor(context=node.context)
-        executor.add_node(self._side_node)
-        threading.Thread(target=executor.spin, name="viewport_side", daemon=True).start()
+        self._tf_node = rclpy.node.Node("arena_viewport_tf", context=node.context)
+        self._tf_listener = tf2_ros.TransformListener(self._tf, self._tf_node, spin_thread=False)
+        self._tf_envs: set[str] = set()
+        for spun in (self._side_node, self._tf_node):
+            executor = rclpy.executors.SingleThreadedExecutor(context=node.context)
+            executor.add_node(spun)
+            threading.Thread(target=executor.spin, name=spun.get_name(), daemon=True).start()
 
     def _now(self) -> float:
         return self._node.get_clock().now().nanoseconds * 1e-9
@@ -137,8 +146,26 @@ class ViewportNode:
         )
         self._controller.push_keyframe(keyframe, self._now())
 
+    def _listen_env(self, frame: str) -> None:
+        """Feed the TF buffer from the env's own topics too, an env under `env.tf:=env` leaves /tf empty."""
+        env, _, rest = frame.lstrip('/').partition('/')
+        if not rest or not env.startswith('env_') or env in self._tf_envs:
+            return
+        self._tf_envs.add(env)
+        self._tf_node.create_subscription(TFMessage, f"/arena/{env}/tf", self._cb_env_tf, TF_QOS)
+        self._tf_node.create_subscription(TFMessage, f"/arena/{env}/tf_static", self._cb_env_tf_static, TF_STATIC_QOS)
+
+    def _cb_env_tf(self, msg: TFMessage) -> None:
+        for transform in msg.transforms:
+            self._tf.set_transform(transform, "viewport")
+
+    def _cb_env_tf_static(self, msg: TFMessage) -> None:
+        for transform in msg.transforms:
+            self._tf.set_transform_static(transform, "viewport")
+
     def _tf_pose(self, frame: str) -> Pose | None:
         """World pose of a TF frame, None while the transform is unknown."""
+        self._listen_env(frame)
         try:
             tf = self._tf.lookup_transform(POSE_FRAME, frame, rclpy.time.Time()).transform
         except tf2_ros.TransformException:
@@ -170,6 +197,11 @@ class ViewportNode:
             x, y, z = pose.position
             self._node.get_logger().info(f"tracking '{entity}' via {source}, now at ({x:.2f}, {y:.2f}, {z:.2f})")
         self._controller.set_reference_target(pose)
+
+    def _awaits_reference(self, pending: CaptureRequest) -> bool:
+        """Whether the tracked entity never had a pose and `pending` can still wait for its first one."""
+        entity = self._controller.tracked_entity
+        return bool(entity) and entity != self._resolved_entity and time.monotonic() - pending.submitted_at < REFERENCE_WAIT_S
 
     def _clear_eye(self, pose: Pose) -> Pose:
         """Pull an eye camera out of the colliders in front of it and shorten its near clip to the room left around it."""
@@ -209,7 +241,7 @@ class ViewportNode:
 
         self._sample_reference()
         pending = self._captures.peek()
-        if pending is not None:
+        if pending is not None and not self._awaits_reference(pending):
             self._captures.serve(pending, self._node.sim_time, POSE_FRAME, self._controller.set_local)
         frame = self._controller.apply(self._now(), camera_pose)
         if self._controller.released is not None:
