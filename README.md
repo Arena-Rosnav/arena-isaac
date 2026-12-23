@@ -32,8 +32,9 @@ callback, `/clock` is not published, every prim a spawn adds loses its rigid
 body, collision, joint and articulation APIs, and only `camera`, `depth_camera`,
 `rgbd_camera` and `gpu_lidar` sensors are created. Each pose packet from `/isaac/render/poses` is written to the Fabric
 `omni:fabric:localMatrix` of its prims (`render_write:=usd` writes the USD
-xform ops instead), pedestrians are skinned at the packet's stamp, and one
-`app.update()` renders it. Frames come out one update later, so each update
+xform ops instead), the pedestrians of its env are placed and skinned at the
+packet's stamp (an env that sends no packets follows the others of its runtime),
+and one `app.update()` renders it. Frames come out one update later, so each update
 remembers the timeline interval it covered and the packet the stage showed,
 and a frame's `ReferenceTime` picks that packet's stamp for the `Image` and
 `CameraInfo` it publishes. `render_sync:=true` renders each packet with a

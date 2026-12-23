@@ -30,6 +30,8 @@ class Ped:
     command_orientation: np.ndarray = field(default_factory=_identity_orientation)
     command_velocity: np.ndarray = field(default_factory=lambda: np.zeros(3))
     command_age: float = 0.0
+    command_stamp: float | None = None
+    drawn_at: float | None = None
 
     position: np.ndarray = field(default_factory=lambda: np.zeros(3))
     orientation: np.ndarray = field(default_factory=_identity_orientation)
@@ -55,6 +57,7 @@ class Ped:
         self.command_position = np.array(position[:3], dtype=float)
         self.command_orientation = np.array(orientation, dtype=float)
         self.command_velocity = np.array([velocity[0], velocity[1], 0.0])
+        self.command_stamp = stamp_sec if stamp_sec > 0.0 else None
         self.command_age = max(0.0, now - stamp_sec) if stamp_sec > 0.0 else 0.0
 
     def teleport(self, position: np.ndarray, orientation: np.ndarray) -> None:
@@ -80,6 +83,11 @@ class Ped:
         self.position = desired_position
         self.orientation = self.command_orientation
         return self.position, self.orientation
+
+    def root_at(self, now: float) -> tuple[np.ndarray, np.ndarray]:
+        """Dead-reckon (position, orientation) to `now` on the clock of the command stamps."""
+        self.command_age = max(0.0, now - self.command_stamp) if self.command_stamp is not None else 0.0
+        return self.desired_root(0.0)
 
     def grounded(self, position: np.ndarray, orientation: np.ndarray) -> np.ndarray:
         """Root position with the soles planted: ground_z along the body's up axis."""

@@ -54,11 +54,9 @@ class PedRuntime:
         with Sdf.ChangeBlock():
             self._registry.tick(float(self._world.current_time), float(dt))
 
-    def tick_at(self, sim_time: float, dt: float, owner: int | None = None) -> None:
-        self._registry.set_substeps_per_frame(1)
-        self._registry.begin_frame()
+    def draw_env(self, now: float, owner: int | None, env: str) -> None:
         with Sdf.ChangeBlock():
-            self._registry.tick(sim_time, dt, owner)
+            self._registry.draw_env(now, owner, env)
 
     def spawn(self, name: str, position: np.ndarray, orientation: np.ndarray, model_source: str) -> None:
         """Reference the cached actor, author a per-ped SkelAnimation, and register it.
@@ -215,8 +213,8 @@ def tick(dt: float) -> None:
     _get().tick(dt)
 
 
-def tick_at(sim_time: float, dt: float, owner: int | None = None) -> None:
-    _get().tick_at(sim_time, dt, owner)
+def draw_env(now: float, owner: int | None, env: str) -> None:
+    _get().draw_env(now, owner, env)
 
 
 def spawn(name: str, position: np.ndarray, orientation: np.ndarray, model_source: str) -> None:

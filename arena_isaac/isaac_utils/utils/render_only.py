@@ -578,9 +578,10 @@ class Mirror:
             last = self._last_stamp.get(owner)
             if last is not None and now > last:
                 self._interval[owner] = now - last
-                pedestrian_runtime.tick_at(now, now - last, owner)
             self._last_stamp[owner] = now
-            self._shown[owner, packet_env(packet)] = stamp
+            env = packet_env(packet)
+            pedestrian_runtime.draw_env(now, owner, env)
+            self._shown[owner, env] = stamp
         t2 = time.perf_counter()
         self._update(app)
         t3 = time.perf_counter()

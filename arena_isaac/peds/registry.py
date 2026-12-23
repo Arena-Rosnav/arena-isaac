@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import numpy as np
+
+from isaac_utils.utils.render_only import env_of
 from peds.ped import Ped
 from peds.write import SkelWriter
 
@@ -16,6 +19,7 @@ class PedRegistry:
         self._substeps_per_frame = substeps_per_frame
         self._substep = 0
         self._pending_dt = 0.0
+        self._env_stamps: dict[tuple[int | None, str], float] = {}
 
     def set_substeps_per_frame(self, substeps_per_frame: int) -> None:
         self._substeps_per_frame = substeps_per_frame
@@ -42,19 +46,34 @@ class PedRegistry:
         """Count the coming physics steps as one rendered frame."""
         self._substep = 0
 
-    def tick(self, sim_time: float, dt: float, owner: int | None = None) -> None:
-        """On the last physics step of a rendered frame, write the root and pose of each ped (of `owner` if given) over the time since its last write."""
+    def tick(self, sim_time: float, dt: float) -> None:
+        """On the last physics step of a rendered frame, write the root and pose of each ped over the time since its last write."""
         self._pending_dt += dt
         self._substep += 1
         if self._substep < self._substeps_per_frame:
             return
         dt, self._pending_dt, self._substep = self._pending_dt, 0.0, 0
+        for ped in self._peds.values():
+            self._draw(ped, ped.desired_root(dt), sim_time, dt)
+
+    def draw_env(self, now: float, owner: int | None, env: str) -> None:
+        """Write the peds of `env` at `now`, and those of the owner's envs whose own packets stay out."""
+        self._env_stamps[owner, env] = now
         for sim_path, ped in self._peds.items():
-            if owner is not None and self._owners[sim_path] != owner:
+            if self._owners[sim_path] != owner or ped.drawn_at == now:
                 continue
-            position, orientation = ped.desired_root(dt)
-            pose = ped.provider.evaluate(sim_time, dt)
-            if ped.soles is not None:
-                ped.ground_z = -ped.soles.height(pose)
-            self._writer.set_root(ped, position, orientation)
-            self._writer.write(ped, pose)
+            ped_env = env_of(ped.prim_path)
+            last = ped.drawn_at if ped.drawn_at is not None else now
+            if ped_env != env:
+                stamp = self._env_stamps.get((owner, ped_env))
+                if now < last or (stamp is not None and abs(now - stamp) <= Ped.MAX_EXTRAPOLATION):
+                    continue
+            ped.drawn_at = now
+            self._draw(ped, ped.root_at(now), now, max(0.0, now - last))
+
+    def _draw(self, ped: Ped, root: tuple[np.ndarray, np.ndarray], sim_time: float, dt: float) -> None:
+        pose = ped.provider.evaluate(sim_time, dt)
+        if ped.soles is not None:
+            ped.ground_z = -ped.soles.height(pose)
+        self._writer.set_root(ped, *root)
+        self._writer.write(ped, pose)
