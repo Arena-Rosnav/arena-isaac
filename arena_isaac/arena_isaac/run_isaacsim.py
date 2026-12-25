@@ -90,7 +90,6 @@ EXTENSIONS_MATERIAL = [
 if not CONFIG["headless"]:
     EXTENSIONS_MATERIAL += [
         'omni.kit.browser.material',
-        'omni.kit.browser.asset',
         'omni.kit.window.material',
     ]
 

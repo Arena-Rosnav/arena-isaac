@@ -32,10 +32,18 @@ def test_versions_come_from_the_first_prefix_that_has_each(tmp_path: Path) -> No
     assert bridge_check.ros_versions([first, second]) == {"rclpy": "7.1.11", "rcl": "9.2.11", "fastdds": "2.14.6"}
 
 
-def test_drift_names_every_differing_or_missing_component() -> None:
+@pytest.mark.parametrize("names", [("libfastdds.so", "libfastdds.so.3.6", "libfastdds.so.3.6.3"), ("libfastdds.so", "libfastdds.so.3.6", "libfastdds.so.3.6.3.0")])
+def test_fastdds_version_is_read_from_the_fast_dds_3_library_name(tmp_path: Path, names: tuple[str, ...]) -> None:
+    (tmp_path / "lib").mkdir()
+    for name in names:
+        (tmp_path / "lib" / name).write_bytes(b"")
+    assert bridge_check.ros_versions([tmp_path]) == {"fastdds": "3.6.3"}
+
+
+def test_drift_separates_another_series_or_a_missing_component_from_another_patch_release() -> None:
     arena = {"rclpy": "7.1.11", "rcl": "9.2.11", "fastdds": "2.14.6"}
-    assert bridge_check.version_drift(dict(arena), arena) == []
-    assert bridge_check.version_drift({"rclpy": "7.1.11", "rcl": "9.2.12"}, arena) == ["rcl: isaac 9.2.12, arena 9.2.11", "fastdds: isaac missing, arena 2.14.6"]
+    assert bridge_check.version_drift(dict(arena), arena) == ([], [])
+    assert bridge_check.version_drift({"rclpy": "7.2.0", "rcl": "9.2.12"}, arena) == (["rclpy: isaac 7.2.0, arena 7.1.11", "fastdds: isaac missing, arena 2.14.6"], ["rcl: isaac 9.2.12, arena 9.2.11"])
 
 
 @needs_msgs
@@ -71,8 +79,17 @@ def test_check_passes_against_this_sides_own_versions() -> None:
 
 
 @needs_msgs
-def test_check_fails_on_a_drifted_version() -> None:
+def test_check_fails_on_another_release_series() -> None:
     versions = bridge_check.ros_versions(bridge_check.prefixes())
     done = _check({**versions, "rcl": "0.0.0"})
     assert done.returncode == 1
     assert f"rcl: isaac {versions['rcl']}, arena 0.0.0" in done.stderr
+
+
+@needs_msgs
+def test_check_warns_and_passes_on_another_patch_release() -> None:
+    versions = bridge_check.ros_versions(bridge_check.prefixes())
+    other = ".".join([*versions["rcl"].split(".")[:2], "999"])
+    done = _check({**versions, "rcl": other})
+    assert done.returncode == 0, done.stderr
+    assert f"rcl: isaac {versions['rcl']}, arena {other}, another patch release of the same series" in done.stderr

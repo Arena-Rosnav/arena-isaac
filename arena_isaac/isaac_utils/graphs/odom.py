@@ -35,8 +35,11 @@ def odom(
     read_simulation_time = graph.node('read_simulation_time', 'isaacsim.core.nodes.IsaacReadSimulationTime')
     read_simulation_time.attribute('resetOnStop', False)
     base = base_pose(graph, 'base_link_pose', offset_translation, offset_orientation, body_is_matrix=not newton)
-    publish_map = graph.node(_MAP_NODE, 'isaacsim.ros2.bridge.ROS2PublishRawTransformTree')
-    publish_odom = graph.node('publish_odom', 'isaacsim.ros2.bridge.ROS2PublishRawTransformTree')
+    publish_map = graph.node(_MAP_NODE, 'isaacsim.ros2.bridge.ROS2PublishTransformTree')
+    publish_odom = graph.node('publish_odom', 'isaacsim.ros2.bridge.ROS2PublishTransformTree')
+
+    publish_map.attribute('mode', 'Manual')
+    publish_odom.attribute('mode', 'Manual')
 
     tick.connect(tick_out, base, 'execIn')
     tick.connect(tick_out, publish_map, 'execIn')
@@ -57,15 +60,15 @@ def odom(
         read_world_pose.connect('translation', base, 'body_translation')
         read_world_pose.connect('orientation', base, 'body_orientation')
 
-    publish_odom.attribute('parentFrameId', odom_frame_id)
-    publish_odom.attribute('childFrameId', base_frame_id)
-    base.connect('translation', publish_odom, 'translation')
-    base.connect('quaternion', publish_odom, 'rotation')
+    publish_odom.attribute('manualParentFrameId', odom_frame_id)
+    publish_odom.attribute('manualChildFrameId', base_frame_id)
+    base.connect('translation', publish_odom, 'manualTranslation')
+    base.connect('quaternion', publish_odom, 'manualRotation')
 
-    publish_map.attribute('parentFrameId', map_frame_id)
-    publish_map.attribute('childFrameId', odom_frame_id)
-    publish_map.attribute('translation', [0.0, 0.0, 0.0])
-    publish_map.attribute('rotation', [0.0, 0.0, 0.0, 1.0])
+    publish_map.attribute('manualParentFrameId', map_frame_id)
+    publish_map.attribute('manualChildFrameId', odom_frame_id)
+    publish_map.attribute('manualTranslation', [0.0, 0.0, 0.0])
+    publish_map.attribute('manualRotation', [0.0, 0.0, 0.0, 1.0])
 
     if odom_topic:
         publish_odom_topic = graph.node('publish_odom_topic', 'isaacsim.ros2.bridge.ROS2PublishOdometry')
@@ -94,6 +97,6 @@ def set_map_translation(robot_prim: str, translation: tuple[float, float, float]
     node = f'{robot_prim}/{GRAPH}/{_MAP_NODE}'
     if not omni.usd.get_context().get_stage().GetPrimAtPath(node).IsValid():
         return False
-    og.Controller.attribute(f'{node}.inputs:translation').set(list(translation))
+    og.Controller.attribute(f'{node}.inputs:manualTranslation').set(list(translation))
     map_offsets.set_translation(robot_prim, translation)
     return True

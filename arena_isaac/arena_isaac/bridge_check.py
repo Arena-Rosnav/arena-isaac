@@ -1,4 +1,4 @@
-"""Isaac start check: the bridge message types load from their own prefix and rclpy, rcl and Fast DDS match the arena side."""
+"""Isaac start check: the bridge message types load from their own prefix and rclpy, rcl and Fast DDS are of the arena side's release series."""
 
 from __future__ import annotations
 
@@ -11,9 +11,9 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from pathlib import Path
 
-PACKAGES = ("isaacsim_msgs", "arena_people_msgs")
+PACKAGES = ("isaacsim_msgs", "arena_people_msgs", "arena_runtime_msgs", "viewport_control_msgs")
 VERSIONS_ENV = "ARENA_ROS_VERSIONS"
-_FASTDDS_LIB = re.compile(r"^libfastrtps\.so\.(\d+\.\d+\.\d+)$")
+_FASTDDS_LIB = re.compile(r"^libfast(?:rtps|dds)\.so\.(\d+\.\d+\.\d+)(?:\.\d+)?$")
 _INTERFACES = Path("share", "ament_index", "resource_index", "rosidl_interfaces")
 
 
@@ -38,9 +38,21 @@ def ros_versions(search: Iterable[Path]) -> dict[str, str]:
     return found
 
 
-def version_drift(ours: dict[str, str], theirs: dict[str, str]) -> list[str]:
-    """One line per component whose version differs between the two sides or is missing on either."""
-    return [f"{name}: isaac {ours.get(name, 'missing')}, arena {theirs.get(name, 'missing')}" for name in ("rclpy", "rcl", "fastdds") if ours.get(name) is None or ours.get(name) != theirs.get(name)]
+def _series(version: str | None) -> str | None:
+    """`major.minor` of a version, None for a missing one."""
+    return None if version is None else ".".join(version.split(".")[:2])
+
+
+def version_drift(ours: dict[str, str], theirs: dict[str, str]) -> tuple[list[str], list[str]]:
+    """One line per component that differs between the two sides: first those missing on either side or of another `major.minor`, then those of another patch release only."""
+    series: list[str] = []
+    patch: list[str] = []
+    for name in ("rclpy", "rcl", "fastdds"):
+        if ours.get(name) is not None and ours.get(name) == theirs.get(name):
+            continue
+        line = f"{name}: isaac {ours.get(name, 'missing')}, arena {theirs.get(name, 'missing')}"
+        (patch if _series(ours.get(name)) is not None and _series(ours.get(name)) == _series(theirs.get(name)) else series).append(line)
+    return series, patch
 
 
 def type_failures(search: Iterable[Path], packages: Iterable[str] = PACKAGES) -> list[str]:
@@ -86,13 +98,16 @@ def main(argv: list[str]) -> int:
     if raw is None:
         problems.append(f"{VERSIONS_ENV} is not set, the arena side versions are unknown")
     else:
-        problems += version_drift(ros_versions(prefixes()), expected)
+        refused, patch = version_drift(ros_versions(prefixes()), expected)
+        problems += refused
+        for line in patch:
+            print(f"isaac bridge check: {line}, another patch release of the same series", file=sys.stderr)
     if problems:
         print("isaac bridge check failed, Isaac Sim is not started:", file=sys.stderr)
         for line in problems:
             print(f"  {line}", file=sys.stderr)
         return 1
-    print(f"isaac bridge check: {', '.join(PACKAGES)} load, {expected} match")
+    print(f"isaac bridge check: {', '.join(PACKAGES)} load, {expected} are of this side's series")
     return 0
 
 
