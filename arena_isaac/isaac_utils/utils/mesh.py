@@ -2,12 +2,23 @@
 
 import os
 
+import numpy as np
 import omni.kit.commands
 from isaacsim.core.experimental.prims import Prim
-from pxr import UsdPhysics
+from pxr import Sdf, UsdGeom, UsdPhysics, Vt
 
 import isaac_utils.utils.geom as geom
-from isaac_utils.utils.prim import ensure_path, resolve_prim
+from isaac_utils.utils.prim import ensure_path, resolve_prim, stage
+from isaac_utils.utils.texture_coordinates import in_meters
+
+
+def _texture_in_meters(prim_path: str, scale: geom.Scale, underside: bool) -> None:
+    """Texture coordinates in meters on a mesh of unit size shown at `scale`."""
+    mesh = UsdGeom.Mesh(stage.GetPrimAtPath(prim_path))
+    points, corners, counts = (np.array(attribute.Get()) for attribute in (mesh.GetPointsAttr(), mesh.GetFaceVertexIndicesAttr(), mesh.GetFaceVertexCountsAttr()))
+    coordinates = in_meters(points, corners, counts, scale.tuple(), underside)
+    primvar = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.faceVarying)
+    primvar.Set(Vt.Vec2fArray.FromNumpy(coordinates.astype(np.float32)))
 
 
 def create_mesh(
@@ -18,9 +29,10 @@ def create_mesh(
     rotation: geom.Rotation | None = None,
     scale: geom.Scale | None = None,
     collide: bool = True,
+    underside: bool = False,
     **kwargs: object,
 ):
-    """Create a mesh prim of the given type."""
+    """Create a mesh prim of the given type, its texture coordinates in meters when scaled, laid out for a view from below with `underside`."""
 
     ensure_path(os.path.dirname(prim_path))
     omni.kit.commands.execute("CreateMeshPrimWithDefaultXform", prim_type=mesh_type, prim_path=prim_path, select_new_prim=False, **kwargs)
@@ -43,6 +55,7 @@ def create_mesh(
             prim_path,
             scale=scale,
         )
+        _texture_in_meters(prim_path, scale, underside)
 
 
 def create_cube(
@@ -52,6 +65,7 @@ def create_cube(
     rotation: geom.Rotation | None = None,
     scale: geom.Scale | None = None,
     collide: bool = True,
+    underside: bool = False,
     **kwargs: object,
 ) -> None:
     """Create a cube mesh prim."""
@@ -63,6 +77,7 @@ def create_cube(
         rotation=rotation,
         scale=scale,
         collide=collide,
+        underside=underside,
         **kwargs,
     )
 
@@ -74,6 +89,7 @@ def create_plane(
     rotation: geom.Rotation | None = None,
     scale: geom.Scale | None = None,
     collide: bool = True,
+    underside: bool = False,
     **kwargs: object,
 ) -> None:
     """Create a plane mesh prim."""
@@ -85,5 +101,6 @@ def create_plane(
         rotation=rotation,
         scale=scale,
         collide=collide,
+        underside=underside,
         **kwargs,
     )

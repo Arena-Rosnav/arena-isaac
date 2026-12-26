@@ -23,6 +23,7 @@ def spawn_ceiling(ceiling: Ceiling) -> bool:
         position=pos,
         scale=Scale(ceiling.x_length, ceiling.y_length, 1.0),
         collide=False,
+        underside=True,
     )
     if material := Material.from_msg(ceiling.material):
         material.bind_to(prim_path)
