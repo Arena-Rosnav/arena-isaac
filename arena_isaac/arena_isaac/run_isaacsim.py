@@ -65,9 +65,15 @@ if CEILINGS not in _CEILING_MODES:
     raise ValueError(f"unknown ceilings mode: {CEILINGS}, expected auto, on or off")
 from pathlib import Path
 
-simulation_app = SimulationApp(CONFIG)
 parent_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0,str(parent_dir))
+
+from arena_isaac import progress
+
+if progress.is_first_start(progress.cache_roots(os.environ)):
+    print("Isaac Sim starts for the first time and fills its caches, this takes up to ten minutes. Later starts take about one.", file=sys.stderr, flush=True)
+
+simulation_app = SimulationApp(CONFIG)
 
 # stdlib
 import queue
@@ -167,6 +173,7 @@ import rclpy
 import rclpy.context
 import rclpy.executors
 import rclpy.node
+import std_msgs.msg
 import std_srvs.srv
 from builtin_interfaces.msg import Time as TimeMsg
 from isaacsim_msgs.srv import SetLoopRates, StepSimulation
@@ -587,6 +594,8 @@ def main(args: list[str] | None = None):
         rclpy.init(args=[])
         owners = {None: IsaacController()}
     controller = next(iter(owners.values()))
+    progress_pubs = [node.create_publisher(std_msgs.msg.Empty, progress.TOPIC, 1) for node in owners.values()]
+    stop_watching = progress.start(lambda: [pub.publish(std_msgs.msg.Empty()) for pub in progress_pubs])
 
     for node in owners.values():
         for service in services:
@@ -638,6 +647,7 @@ def main(args: list[str] | None = None):
             traceback.print_exc(file=sys.stdout)
             sys.stdout.flush()
         finally:
+            stop_watching()
             for node in owners.values():
                 node.destroy_node()
                 node.context.try_shutdown()
@@ -743,6 +753,7 @@ def main(args: list[str] | None = None):
         traceback.print_exc(file=sys.stdout)
     finally:
         controller.get_logger().info('Shutting down ROS 2 node and simulation.')
+        stop_watching()
         controller.destroy_node()
         rclpy.shutdown()
         simulation_app.close()
