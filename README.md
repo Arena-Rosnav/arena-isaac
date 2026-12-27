@@ -13,6 +13,18 @@ arena launch sim:=isaac
 
 Needs an NVIDIA GPU. MuJoCo runs the physics unless `sim.physics:=isaac`.
 
+## First start
+
+Isaac Sim compiles shaders and materials once and keeps them in its caches
+(`.isaac-cache/` of the workspace). The first start takes up to ten minutes, and
+the first load of a world a few more, both say so in the terminal. While Isaac
+compiles it answers no service, so it publishes `/isaac/progress`
+(`std_msgs/Empty`) whenever its caches grew in the last 5 s
+([`progress.py`](arena_isaac/arena_isaac/progress.py)). Arena's calls give up
+after 60 s, once Isaac reported a compile after 120 s without a further report,
+and after 30 min in any case
+(`arena_runtime/sim/_isaac_progress.py`).
+
 ## Robot import and joint drives
 
 `SpawnUrdf` sanitizes the URDF, imports it with `URDFImporterConfig(joint_target_type="velocity")` and builds the joint-state and command bridge from the `<ros2_control>` block of the URDF it was given. The importer writes every collider as an instanceable reference, and instanced mesh colliders on the robot links make no contacts, so `isaac_utils/utils/colliders.py` turns every instanceable prim holding a collider into a plain prim right after the import. The importer creates every drive without gains (its log says "Stiffness and damping not available ... actuator will be created without gain parameters"), so `isaac_utils/graphs/control` writes the gains afterwards, per command interface:
