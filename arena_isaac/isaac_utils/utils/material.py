@@ -3,7 +3,6 @@ from __future__ import annotations
 import functools
 import os
 import re
-import tempfile
 from pathlib import Path
 
 import attrs
@@ -13,6 +12,7 @@ from isaacsim_msgs.msg import Material as MaterialMsg
 from isaacsim_msgs.msg import PhysicsParams as PhysicsParamsMsg
 from pxr import PhysxSchema, UsdPhysics, UsdShade
 
+from isaac_utils.utils import generated
 from isaac_utils.utils.path import sanitize_path_component, world_path
 from isaac_utils.utils.prim import ensure_path
 
@@ -112,9 +112,7 @@ class MdlPreprocessor:
         if not subs:
             return None
 
-        with tempfile.NamedTemporaryFile(delete=False, suffix=f'_{mdl_path.name}', mode='w') as tmp_file:
-            tmp_file.write(mdl_content)
-            return Path(tmp_file.name)
+        return generated.store(mdl_content, mdl_path.name)
 
 
 class Material:
