@@ -16,9 +16,10 @@ Needs an NVIDIA GPU. MuJoCo runs the physics unless `sim.physics:=isaac`.
 ## First start
 
 Isaac Sim compiles shaders and materials once and keeps them in its caches
-(`.isaac-cache/` of the workspace). The first start takes up to ten minutes, and
-the first load of a world a few more, both say so in the terminal. While Isaac
-compiles it answers no service, so it publishes `/isaac/progress`
+(`.isaac-cache/` of the workspace). The first start can take more than ten
+minutes on a slow machine, and the first load of a world a few more, both say
+so in the terminal. While Isaac compiles it answers no service, so it
+publishes `/isaac/progress`
 (`std_msgs/Empty`) whenever its caches grew in the last 5 s
 ([`progress.py`](arena_isaac/arena_isaac/progress.py)). Arena's calls give up
 after 60 s, once Isaac reported a compile after 120 s without a further report,
