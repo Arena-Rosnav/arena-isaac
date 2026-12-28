@@ -71,7 +71,7 @@ sys.path.insert(0,str(parent_dir))
 from arena_isaac import progress
 
 if progress.is_first_start(progress.cache_roots(os.environ)):
-    print("Isaac Sim starts for the first time and fills its caches, this takes up to ten minutes. Later starts take about one.", file=sys.stderr, flush=True)
+    print("Isaac Sim starts for the first time and fills its caches, this can take more than ten minutes on a slow machine. Later starts take about one.", file=sys.stderr, flush=True)
 
 simulation_app = SimulationApp(CONFIG)
 
