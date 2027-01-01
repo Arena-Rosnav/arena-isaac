@@ -5,7 +5,7 @@ from builtin_interfaces.msg import Time
 from geometry_msgs.msg import TransformStamped
 from tf2_msgs.msg import TFMessage
 
-from isaac_utils.utils.render_only import MAX_STEP_S, WORLD, clock_step, env_of, missing_scans, next_due, packet_env, shown_before_latest
+from isaac_utils.utils.render_only import MAX_STEP_S, WORLD, clock_step, env_of, missing_scans, next_due, next_moment, next_packet, packet_env, shown_before_latest
 
 
 def _packet(parent: str, child: str) -> TFMessage:
@@ -74,3 +74,26 @@ def test_a_scan_is_missing_once_the_one_after_the_last_is_complete() -> None:
 
 def test_a_lidar_without_a_scan_yet_is_not_waited_for() -> None:
     assert missing_scans({}, {'a': 0.1}, 50.0) == []
+
+
+def test_the_packets_of_one_moment_are_drawn_together_in_any_order() -> None:
+    due = {'env_0': 1.1, 'env_1': 1.1}
+    assert next_moment([('env_0', 1.1), ('env_1', 1.1)], due) == ([0, 1], [])
+    assert next_moment([('env_1', 1.1), ('env_1', 1.2), ('env_0', 1.1)], due) == ([0, 2], [])
+
+
+def test_an_env_whose_packet_is_due_is_waited_for() -> None:
+    assert next_moment([('env_0', 1.1)], {'env_0': 1.1, 'env_1': 1.1}) == ([0], ['env_1'])
+
+
+def test_an_env_that_already_sent_a_later_packet_is_not_waited_for() -> None:
+    assert next_moment([('env_0', 1.1), ('env_1', 1.2)], {'env_0': 1.1, 'env_1': 1.1}) == ([0], [])
+
+
+def test_an_env_with_a_longer_period_is_waited_for_only_when_due() -> None:
+    assert next_moment([('env_0', 1.04)], {'env_1': 1.1}) == ([0], [])
+
+
+def test_the_next_packet_is_expected_by_the_longest_recent_step() -> None:
+    assert next_packet([1.0, 1.04, 1.06]) == pytest.approx(1.1)
+    assert next_packet([1.0]) is None

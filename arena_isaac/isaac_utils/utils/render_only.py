@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import functools
+import itertools
 import json
 import math
 import time
@@ -34,6 +35,7 @@ RETURNS_PER_BEAM = 64
 MAX_QUEUED = 100
 MAX_STEP_S = 1.0
 MAX_SCAN_UPDATES = 3
+MAX_GATHER_S = 0.1
 OWNER: int | None = None
 
 
@@ -179,6 +181,22 @@ def shown_before_latest(updates: Sequence[tuple[float, float, Mapping[tuple[int 
     return updates[-2][2].get(key) if len(updates) >= 2 else None
 
 
+def next_packet(drawn: Sequence[float]) -> float | None:
+    """When an env sends its next packet at the latest, by the stamps of its last `drawn` ones, None before its second."""
+    steps = [after - before for before, after in itertools.pairwise(drawn) if after > before]
+    return drawn[-1] + max(steps) if steps else None
+
+
+def next_moment(queued: Sequence[tuple[str, float]], due: Mapping[str, float]) -> tuple[list[int], list[str]]:
+    """The queued (env, stamp) packets of the earliest moment, one per env, and the envs whose packet of that moment is `due` and still out."""
+    heads: dict[str, int] = {}
+    for index, (env, _) in enumerate(queued):
+        heads.setdefault(env, index)
+    moment = min(queued[index][1] for index in heads.values())
+    chosen = [index for index in heads.values() if queued[index][1] <= moment + 1e-6]
+    return chosen, [env for env, stamp in due.items() if env not in heads and stamp <= moment + 1e-6]
+
+
 def clock_step(advances: Iterable[float]) -> float:
     """How far Isaac's clock moves with a frame: the most sim time any of its packets brings, MAX_STEP_S at most."""
     return min(max(advances, default=0.0), MAX_STEP_S)
@@ -234,6 +252,11 @@ class _Target(typing.NamedTuple):
     offset: np.ndarray | None
     parent_inv: np.ndarray
     scale: np.ndarray
+
+
+def _seconds(packet: TFMessage) -> float:
+    stamp = next(iter(packet.transforms)).header.stamp
+    return stamp.sec + stamp.nanosec * 1e-9
 
 
 def _matrix(t: Vector3, q: Quaternion) -> np.ndarray:
@@ -293,6 +316,8 @@ class Mirror:
         self._updates: collections.deque[tuple[float, float, dict[tuple[int | None, str], Time]]] = collections.deque(maxlen=256)
         self._next_due: dict[str, float] = {}
         self._last_stamp: dict[int | None, float] = {}
+        self._env_stamps: dict[int | None, dict[str, collections.deque[float]]] = {owner: collections.defaultdict(lambda: collections.deque(maxlen=6)) for owner in nodes}
+        self._gathering: dict[int | None, float] = {}
         self._interval: dict[int | None, float] = {}
         self._resynced: set[Sdf.Path] = set()
         self._notice = Tf.Notice.Register(Usd.Notice.ObjectsChanged, self._on_changed, self._stage)
@@ -305,6 +330,8 @@ class Mirror:
         self._dropping = False
 
     def _on_packet(self, owner: int | None, packet: TFMessage) -> None:
+        if not packet.transforms:
+            return
         packets = self._packets[owner]
         if len(packets) >= MAX_QUEUED:
             packets.popleft()
@@ -356,6 +383,31 @@ class Mirror:
 
     def pending(self) -> bool:
         return any(self._packets.values())
+
+    def _take(self, owner: int | None) -> list[TFMessage]:
+        """The packets of the next moment of `owner`, none while one that is due from an env on the stage is out for less than MAX_GATHER_S."""
+        from isaac_utils.utils.path import world_path
+
+        packets, stamps = self._packets[owner], self._env_stamps[owner]
+        if not packets:
+            return []
+        queued = [(packet_env(packet), _seconds(packet)) for packet in packets]
+        chosen, out = next_moment(queued, {env: due for env, drawn in stamps.items() if (due := next_packet(drawn)) is not None})
+        now = time.monotonic()
+        if any(self._stage.GetPrimAtPath(world_path(env)).IsValid() for env in out) and now - self._gathering.setdefault(owner, now) < MAX_GATHER_S:
+            return []
+        self._gathering.pop(owner, None)
+        for env in out:
+            del stamps[env]
+        for index in chosen:
+            env, stamp = queued[index]
+            if stamps[env] and stamp < stamps[env][-1]:
+                stamps[env].clear()
+            stamps[env].append(stamp)
+        taken = [packets[index] for index in chosen]
+        for index in sorted(chosen, reverse=True):
+            del packets[index]
+        return taken
 
     def _resolve(self, parent: str, child: str) -> _Target | None:
         from pxr import UsdGeom
@@ -620,13 +672,13 @@ class Mirror:
         self._publish_scans()
         return 0.005 if self._shown else 0.05
 
-    def render(self, app: SimulationApp) -> None:
+    def render(self, app: SimulationApp) -> bool:
+        """Draw the next moment of every owner, False when none is complete yet."""
         from peds import runtime as pedestrian_runtime
 
-        heads = [(owner, packets.popleft()) for owner, packets in self._packets.items() if packets]
-        heads = [(owner, packet) for owner, packet in heads if packet.transforms]
+        heads = [(owner, packet) for owner in self._packets for packet in self._take(owner)]
         if not heads:
-            return
+            return False
         self._visual_only()
         self._sync_cameras()
         t0 = time.perf_counter()
@@ -635,13 +687,13 @@ class Mirror:
         now = 0.0
         advances: list[float] = []
         for owner, packet in heads:
-            stamp = next(iter(packet.transforms)).header.stamp
-            now = stamp.sec + stamp.nanosec * 1e-9
+            stamp, now = next(iter(packet.transforms)).header.stamp, _seconds(packet)
             last = self._last_stamp.get(owner)
             if last is not None and now > last:
                 self._interval[owner] = now - last
                 advances.append(now - last)
-            self._last_stamp[owner] = now
+            if last is None or not last - MAX_STEP_S < now < last:
+                self._last_stamp[owner] = now
             env = packet_env(packet)
             pedestrian_runtime.draw_env(now, owner, env)
             self._shown[owner, env] = stamp
@@ -675,3 +727,4 @@ class Mirror:
                 )
             )
         )
+        return True

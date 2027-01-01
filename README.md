@@ -59,7 +59,9 @@ every link, mesh and sensor below it follows. Each pose packet from `/isaac/rend
 `omni:fabric:localMatrix` of its prims (`render_write:=usd` writes the USD
 xform ops instead), the pedestrians of its env are placed and skinned at the
 packet's stamp (an env that sends no packets follows the others of its runtime),
-and one `app.update()` renders it. That update moves the timeline by the sim time
+and one `app.update()` renders it. Packets of several envs with the same stamp go into
+one update, which waits up to 0.1 s for an env whose packet is due, unless that env is
+gone. That update moves the timeline by the sim time
 since the last packet, 1 s at most, and an update without a packet does not move it.
 Frames come out one update later, so each update
 remembers the timeline interval it covered and the packet the stage showed,
@@ -80,14 +82,14 @@ time of each stage.
 `render_domains:=7,8,9` renders for several runtimes at once: one rclpy context
 and `isaac` node per ROS domain, each with its own spawn services and
 `isaac/render/poses` queue, and no node in Isaac's own domain. Every update
-writes the head packet of each domain. The timeline follows the domain
+writes the next packets of each domain. The timeline follows the domain
 whose packet moved furthest, and a scan that comes more than half its period too
 early for its own domain is dropped. Each camera and lidar publishes in the
 domain whose spawn created it, stamped with that domain's packet, and each
 pedestrian is skinned at the stamp of its own domain. The `isaac/render/stats`
 line and the viewport services go out only in the first listed domain, so only
-its runtime steers the GUI camera. The `packets` field counts the domains whose
-packet the update wrote. Empty serves Isaac's own domain.
+its runtime steers the GUI camera. The `packets` field counts the packets the
+update wrote. Empty serves Isaac's own domain.
 
 ## Clock
 

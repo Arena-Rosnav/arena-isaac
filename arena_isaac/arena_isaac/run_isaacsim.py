@@ -565,7 +565,8 @@ def _render_loop(owners: dict[int | None, IsaacController], viewport: ViewportNo
             controller.drain(64)
         if mirror.pending():
             drive_viewport()
-            mirror.render(simulation_app)
+            if not mirror.render(simulation_app):
+                time.sleep(0.001)
             _run_deferred()
         elif time.monotonic() - idle_at > idle_period:
             drive_viewport()
