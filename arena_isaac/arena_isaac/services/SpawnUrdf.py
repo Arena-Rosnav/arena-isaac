@@ -19,7 +19,7 @@ from isaac_utils.managers import entity_lifecycle
 from isaac_utils.utils import frames, geom, render_only
 from isaac_utils.utils.colliders import uninstance_colliders
 from isaac_utils.utils.drives import command_interfaces, strip_dynamics_damping
-from isaac_utils.utils.inertials import prune_inertials
+from isaac_utils.utils.inertials import prune_inertials, weigh_empty_root
 from isaac_utils.utils.material import Material, PhysicsParams
 from isaac_utils.utils.path import world_path
 from isaac_utils.utils.prim import ensure_path
@@ -161,6 +161,7 @@ def sanitize_urdf_for_isaac(urdf_path: str) -> tuple[str, list[str]]:
                 tag.attrib['filename'] = symlink_path
 
     prune_inertials(root)
+    weigh_empty_root(root)
     strip_dynamics_damping(root, command_interfaces(root)[1])
 
     child_links = {child.attrib.get('link') for joint in root.iter('joint') for child in joint.iter('child')}

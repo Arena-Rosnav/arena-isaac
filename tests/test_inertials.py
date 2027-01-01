@@ -1,8 +1,15 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
-from isaac_utils.utils.inertials import prune_inertials
+import arena_robots
+import pytest
+
+from isaac_utils.utils.inertials import prune_inertials, weigh_empty_root
+
+URDFS = sorted((Path(arena_robots.__file__).resolve().parents[1] / 'tests' / 'golden').glob('*_default.urdf'))
+EMPTY_ROOTS = {'f1tenth_default'}
 
 _ZERO = '<inertial><mass value="0"/><inertia ixx="0" iyy="0" izz="0" ixy="0" ixz="0" iyz="0"/></inertial>'
 _TINY = '<inertial><mass value="1e-09"/><inertia ixx="3.6e-08" iyy="3.6e-08" izz="6e-08" ixy="0" ixz="0" iyz="0"/></inertial>'
@@ -40,3 +47,18 @@ def test_a_root_without_an_inertial_stays_without_one():
     root = _robot('')
     prune_inertials(root)
     assert _mass(root, 'base') is None
+
+
+@pytest.mark.parametrize('urdf', URDFS, ids=lambda urdf: urdf.stem)
+def test_only_an_empty_root_that_carries_several_bodies_is_weighed(urdf: Path):
+    root = ET.parse(urdf).getroot()
+    before = ET.tostring(root)
+    weigh_empty_root(root)
+    if urdf.stem not in EMPTY_ROOTS:
+        assert ET.tostring(root) == before
+        return
+    assert _mass(root, 'base_link') == 0.01
+    link = root.find("link[@name='base_link']")
+    assert link is not None
+    link.remove(link.findall('inertial')[-1])
+    assert ET.tostring(root) == before
