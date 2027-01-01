@@ -13,6 +13,7 @@ from arena_robots.sensors import output_topics
 from isaacsim.sensors.experimental.rtx import Lidar, LidarSensor
 
 from isaac_utils.utils.geom import Rotation, Translation
+from isaac_utils.utils.lidar_sector import START_AZIMUTH_DEG, scan_sector
 
 from . import SensorBase, join_topic, monotonic_sensor_time, resolve_link_prim
 
@@ -175,22 +176,14 @@ class SensorLidar(SensorBase):
         if span <= 0.0:
             carb.log_warn(f"lidar '{self.name}': non-positive azimuth span, keeping preset pattern")
             return
-        # The emitter fires uniformly over the full revolution, the sector only
-        # gates output, so the firing rate must upscale samples to 360 degrees.
+        # The lidar fires over the full revolution (isaac 6.1 returns nothing for a
+        # gated sector), so the firing rate must upscale samples to 360 degrees.
         per_revolution = float(horizontal.samples) * max(2.0 * math.pi / span, 1.0)
 
-        # The azimuth domain is [0, 360] with the seam at 0 (negative values
-        # clamp), shipped sector profiles center their FOV on 180, so a signed
-        # URDF sector shifts by 180 and a full revolution stays 0..360.
-        if span >= 2.0 * math.pi - 1e-6:
-            start_deg, end_deg = 0.0, 360.0
-        else:
-            start_deg = 180.0 + math.degrees(float(horizontal.min_angle))
-            end_deg = 180.0 + math.degrees(float(horizontal.max_angle))
-
         overrides: list[tuple[tuple[str, ...], float]] = [
-            (('omni:sensor:Core:startAzimuthDeg', 'omni:sensor:Core:validStartAzimuthDeg'), start_deg),
-            (('omni:sensor:Core:endAzimuthDeg', 'omni:sensor:Core:validEndAzimuthDeg'), end_deg),
+            (('omni:sensor:Core:startAzimuthOffsetDeg',), START_AZIMUTH_DEG),
+            (('omni:sensor:Core:startAzimuthDeg', 'omni:sensor:Core:validStartAzimuthDeg'), 0.0),
+            (('omni:sensor:Core:endAzimuthDeg', 'omni:sensor:Core:validEndAzimuthDeg'), 360.0),
             (('omni:sensor:Core:rotationRateHz', 'omni:sensor:Core:scanRateBaseHz'), rate),
             (('omni:sensor:Core:reportRateBaseHz',), per_revolution * rate),
         ]
@@ -310,16 +303,18 @@ class SensorLidar(SensorBase):
                 carb.log_warn(f"Lidar LaserScan writer skipped for '{self.name}': invalid rotation_rate={rotation_rate} firing_rate={firing_rate}.")
                 scan_ok = False
             else:
+                horizontal = self.config.horizontal
+                start_deg, end_deg, step_deg = scan_sector(horizontal.min_angle, horizontal.max_angle, horizontal.samples)
                 scan_sensor = LidarSensor(self._scan_lidar, annotators=[])
                 scan_sensor.attach_writer(
                     "RtxLidarROS2PublishLaserScan",
                     topicName=scan_topic,
                     frameId=frame_id,
-                    horizontalFov=360.0,
-                    horizontalResolution=360.0 / float(self.config.horizontal.samples),
+                    horizontalFov=end_deg - start_deg,
+                    horizontalResolution=step_deg,
                     depthRange=[near_range, far_range],
                     rotationRate=rotation_rate,
-                    azimuthRange=[-180.0, 180.0],
+                    azimuthRange=[start_deg, end_deg],
                 )
                 self._sensors.append(scan_sensor)
                 monotonic_sensor_time(str(scan_sensor.render_product.GetPath()))
