@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import math
+import xml.etree.ElementTree as ET
+from pathlib import Path
 
+import arena_robots
 import pytest
 
 pytest.importorskip("pxr")
 
 from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
-from isaac_utils.utils.frames import link, relative_pose
+from isaac_utils.utils.frames import link, moving_body, relative_pose
 
 
 def _xform(stage: Usd.Stage, path: str, translate: tuple[float, float, float] = (0.0, 0.0, 0.0), yaw: float = 0.0, body: bool = False) -> Usd.Prim:
@@ -80,3 +83,48 @@ def test_missing_link_resolves_to_none() -> None:
     robot = _xform(stage, '/World/robot')
     _xform(stage, '/World/robot/base_link', body=True)
     assert link(robot, 'base_footprint') is None
+
+
+URDFS = sorted((Path(arena_robots.__file__).resolve().parents[1] / 'tests' / 'golden').glob('*.urdf'))
+
+
+def _imported(urdf: Path) -> tuple[Usd.Stage, Usd.Prim, dict[str, Usd.Prim], list[str]]:
+    """The robot as the importer lays it out: links nested along the joints, a body per link with mass or collision."""
+    robot = ET.parse(urdf).getroot()
+    parents = {joint.find('child').get('link'): joint.find('parent').get('link') for joint in robot.findall('joint')}
+    links = {element.get('name'): element for element in robot.findall('link')}
+    stage = Usd.Stage.CreateInMemory()
+    root = _xform(stage, '/World/robot')
+
+    def path(name: str) -> str:
+        above = path(parents[name]) if name in parents else '/World/robot/Geometry'
+        return f'{above}/{name.replace("-", "_").replace(".", "_")}'
+
+    for name in sorted(links, key=lambda name: path(name).count('/')):
+        _xform(stage, path(name), body=links[name].find('inertial') is not None or links[name].find('collision') is not None)
+    sensors = [element.get('reference') for element in robot.findall('gazebo') if element.find('sensor') is not None]
+    return stage, root, {name: stage.GetPrimAtPath(path(name)) for name in links}, [name for name in sensors if name in links]
+
+
+@pytest.mark.parametrize('urdf', URDFS, ids=lambda urdf: urdf.stem)
+def test_every_sensor_of_every_robot_hangs_on_a_body_that_moves(urdf: Path) -> None:
+    stage, robot, links, sensors = _imported(urdf)
+    for name in sensors:
+        mounted = moving_body(robot, links[name]) or links[name]
+        while mounted and not mounted.HasAPI(UsdPhysics.RigidBodyAPI):
+            mounted = mounted.GetParent()
+        assert mounted, f'{name} stays where the robot started'
+
+
+def test_a_sensor_beside_the_root_body_moves_to_it() -> None:
+    stage = Usd.Stage.CreateInMemory()
+    robot = _xform(stage, '/World/dingo')
+    _xform(stage, '/World/dingo/Geometry/base_link')
+    chassis = _xform(stage, '/World/dingo/Geometry/base_link/chassis_link', body=True)
+    UsdPhysics.ArticulationRootAPI.Apply(chassis)
+    _xform(stage, f'{chassis.GetPath()}/wheel_link', body=True)
+    lidar = _xform(stage, '/World/dingo/Geometry/base_link/lidar')
+    deck = _xform(stage, f'{chassis.GetPath()}/deck')
+
+    assert moving_body(robot, lidar) == chassis
+    assert moving_body(robot, deck) is None

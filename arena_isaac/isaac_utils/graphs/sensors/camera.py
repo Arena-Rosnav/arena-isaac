@@ -17,7 +17,7 @@ from isaacsim.sensors.camera import Camera
 
 from isaac_utils.utils.geom import Rotation, Translation
 
-from . import SensorBase, join_topic, monotonic_sensor_time, resolve_link_prim
+from . import SensorBase, join_topic, monotonic_sensor_time, mount
 
 
 def _render_hz() -> int:
@@ -110,7 +110,7 @@ class SensorCamera(SensorBase):
         self.camera: Camera | None = None
 
     def simulate(self, base_prim: str):
-        link_prim = resolve_link_prim(base_prim, self.parent_frame)
+        link_prim, self.translation, self.rotation = mount(base_prim, self.parent_frame, self.translation, self.rotation)
         camera = Camera(
             prim_path=os.path.join(link_prim, self.name),
             name=self.name,

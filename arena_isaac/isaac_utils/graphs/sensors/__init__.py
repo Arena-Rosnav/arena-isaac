@@ -3,7 +3,10 @@ import os
 from collections.abc import Sequence
 
 import omni.usd
-from pxr import Usd, UsdPhysics
+from pxr import Gf, Usd, UsdPhysics
+
+from isaac_utils.utils import frames
+from isaac_utils.utils.geom import Rotation, Translation
 
 
 def monotonic_sensor_time(render_product_path: str) -> None:
@@ -52,6 +55,20 @@ def resolve_link_prim(robot_root: str, link_name: str, *, require_rigid_body: bo
             if body is not None:
                 return str(body.GetPath())
     return os.path.join(robot_root, link_name)
+
+
+def mount(robot_root: str, link_name: str, translation: Translation, rotation: Rotation) -> tuple[str, Translation, Rotation]:
+    """Prim a sensor of link `link_name` hangs on so that it moves with the robot, and its pose there."""
+    path = resolve_link_prim(robot_root, link_name) if link_name else robot_root
+    stage = omni.usd.get_context().get_stage()
+    link = stage.GetPrimAtPath(path)
+    body = frames.moving_body(stage.GetPrimAtPath(robot_root), link) if link.IsValid() else None
+    if body is None:
+        return path, translation, rotation
+    offset, (x, y, z, w) = frames.relative_pose(body, link)
+    pose = Gf.Matrix4d().SetTransform(Gf.Rotation(rotation.Quatd()), translation.Vec3d()) * Gf.Matrix4d().SetTransform(Gf.Rotation(Gf.Quatd(w, x, y, z)), Gf.Vec3d(*offset))
+    quat = pose.ExtractRotationQuat()
+    return str(body.GetPath()), Translation(*pose.ExtractTranslation()), Rotation(w=quat.GetReal(), x=quat.GetImaginary()[0], y=quat.GetImaginary()[1], z=quat.GetImaginary()[2])
 
 
 class SensorBase(abc.ABC):

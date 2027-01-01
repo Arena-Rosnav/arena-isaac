@@ -15,7 +15,7 @@ from isaacsim.sensors.experimental.rtx import Lidar, LidarSensor
 from isaac_utils.utils.geom import Rotation, Translation
 from isaac_utils.utils.lidar_sector import START_AZIMUTH_DEG, scan_sector
 
-from . import SensorBase, join_topic, monotonic_sensor_time, resolve_link_prim
+from . import SensorBase, join_topic, monotonic_sensor_time, mount
 
 if typing.TYPE_CHECKING:
     from pxr import Usd
@@ -211,7 +211,7 @@ class SensorLidar(SensorBase):
         """
 
         parent_frame_path = str(self.parent_frame).strip('/')
-        link_prim = resolve_link_prim(base_prim, parent_frame_path) if parent_frame_path else base_prim
+        link_prim, self.translation, self.rotation = mount(base_prim, parent_frame_path, self.translation, self.rotation)
 
         points_prim_path = os.path.join(link_prim, f"{self.name}_points")
         scan_prim_path = os.path.join(link_prim, f"{self.name}_scan")

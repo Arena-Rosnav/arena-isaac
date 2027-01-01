@@ -383,7 +383,7 @@ def spawn_urdf(request: SpawnUrdf.Request) -> str:
 
     geom.register_robot(
         robot_prim_path=prim_path,
-        articulation_prim_path=articulation_path,
+        articulation_prim_path=prim_path if render_only.ENABLED else articulation_path,
     )
 
     geom.move(

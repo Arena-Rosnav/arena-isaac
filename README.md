@@ -54,7 +54,8 @@ runs Isaac Sim as the renderer of another simulator,
 `isaac_utils/utils/render_only.py`. The timeline plays without a physics
 callback, `/clock` is not published, every prim a spawn adds loses its rigid
 body, collision, joint and articulation APIs, and only `camera`, `depth_camera`,
-`rgbd_camera` and `gpu_lidar` sensors are created. Each pose packet from `/isaac/render/poses` is written to the Fabric
+`rgbd_camera` and `gpu_lidar` sensors are created. A robot's pose moves its own prim, so
+every link, mesh and sensor below it follows. Each pose packet from `/isaac/render/poses` is written to the Fabric
 `omni:fabric:localMatrix` of its prims (`render_write:=usd` writes the USD
 xform ops instead), the pedestrians of its env are placed and skinned at the
 packet's stamp (an env that sends no packets follows the others of its runtime),
