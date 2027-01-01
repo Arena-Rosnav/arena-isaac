@@ -26,6 +26,8 @@ if typing.TYPE_CHECKING:
     from isaac_utils.graphs.sensors.camera import CameraTopics, SensorCamera
     from isaac_utils.graphs.sensors.lidar import SensorLidar
 
+    _Shown = tuple[float, float, Mapping[tuple[int | None, str], Time]]
+
 ENABLED = False
 SYNC = False
 WRITE = 'fabric'
@@ -34,7 +36,8 @@ SENSOR_TYPES = frozenset({'camera', 'depth_camera', 'rgbd_camera', 'gpu_lidar'})
 RETURNS_PER_BEAM = 64
 MAX_QUEUED = 100
 MAX_STEP_S = 1.0
-MAX_SCAN_UPDATES = 3
+SCAN_PERIOD_S = 0.1
+MAX_SCAN_UPDATES = 4
 MAX_GATHER_S = 0.1
 OWNER: int | None = None
 
@@ -176,9 +179,12 @@ def env_of(prim_path: str) -> str:
     return prim_path.removeprefix('/World/').split('/')[0]
 
 
-def shown_before_latest(updates: Sequence[tuple[float, float, Mapping[tuple[int | None, str], Time]]], key: tuple[int | None, str]) -> Time | None:
-    """The packet `key` showed one update before the latest, when the lidar returns read now were gathered."""
-    return updates[-2][2].get(key) if len(updates) >= 2 else None
+def shown_at(updates: Sequence[_Shown], moment: float, key: tuple[int | None, str]) -> Time | None:
+    """The packet `key` showed during the update whose interval holds `moment`."""
+    for before, after, shown in reversed(updates):
+        if before + 1e-4 < moment <= after + 1e-4:
+            return shown.get(key)
+    return None
 
 
 def next_packet(drawn: Sequence[float]) -> float | None:
@@ -197,9 +203,14 @@ def next_moment(queued: Sequence[tuple[str, float]], due: Mapping[str, float]) -
     return chosen, [env for env, stamp in due.items() if env not in heads and stamp <= moment + 1e-6]
 
 
-def clock_step(advances: Iterable[float]) -> float:
-    """How far Isaac's clock moves with a frame: the most sim time any of its packets brings, MAX_STEP_S at most."""
-    return min(max(advances, default=0.0), MAX_STEP_S)
+def clock_step(clock: float, moved: Iterable[tuple[float, float]], past: float) -> float:
+    """How far Isaac's `clock` moves with a frame of packets that `moved` (advance, stamp): the largest advance, landing `past` its stamp in step with the scans."""
+    advance, stamp = max(moved, default=(0.0, 0.0))
+    if advance <= 0.0:
+        return 0.0
+    step = min(advance, MAX_STEP_S - SCAN_PERIOD_S)
+    step += math.remainder(stamp + past - clock - step, SCAN_PERIOD_S)
+    return step if step > 1e-4 else step + SCAN_PERIOD_S
 
 
 def next_due(now: float, due: float, period: float, early: float) -> float | None:
@@ -313,7 +324,8 @@ class Mirror:
         self._publishers: dict[tuple[int | None, str], Publisher] = {}
         self._targets: dict[tuple[str, str], _Target | None] = {}
         self._shown: dict[tuple[int | None, str], Time] = {}
-        self._updates: collections.deque[tuple[float, float, dict[tuple[int | None, str], Time]]] = collections.deque(maxlen=256)
+        self._updates: collections.deque[_Shown] = collections.deque(maxlen=256)
+        self._physics_updates: collections.deque[_Shown] = collections.deque(maxlen=256)
         self._next_due: dict[str, float] = {}
         self._last_stamp: dict[int | None, float] = {}
         self._env_stamps: dict[int | None, dict[str, collections.deque[float]]] = {owner: collections.defaultdict(lambda: collections.deque(maxlen=6)) for owner in nodes}
@@ -487,8 +499,10 @@ class Mirror:
         return written
 
     def _update(self, app: SimulationApp, step: float) -> None:
-        """One rendered update of `step` seconds, remembering the timeline interval it covered and the packet the stage showed."""
-        before = self._timeline.get_current_time()
+        """One rendered update of `step` seconds, remembering the timeline and physics intervals it covered and the packet the stage showed."""
+        from isaacsim.core.simulation_manager import SimulationManager
+
+        before, physics_before = self._timeline.get_current_time(), SimulationManager.get_simulation_time()
         if SYNC:
             import omni.replicator.core as rep
 
@@ -497,14 +511,9 @@ class Mirror:
             self._loop.set_manual_step_size(step)
             app.update()
         if self._shown:
-            self._updates.append((before, self._timeline.get_current_time(), dict(self._shown)))
-
-    def _shown_at(self, reference: float, owner: int | None, env: str) -> Time | None:
-        """The packet of `env` from `owner` the stage showed during the update whose timeline interval holds `reference`."""
-        for before, after, shown in reversed(self._updates):
-            if before + 1e-6 < reference <= after + 1e-6:
-                return shown.get((owner, env))
-        return None
+            shown = dict(self._shown)
+            self._updates.append((before, self._timeline.get_current_time(), shown))
+            self._physics_updates.append((physics_before, SimulationManager.get_simulation_time(), shown))
 
     def _publish_ready(self) -> int:
         published = 0
@@ -514,7 +523,7 @@ class Mirror:
                 continue
             seconds = float(reference['referenceTimeNumerator']) / float(reference['referenceTimeDenominator'])
             self._reference = seconds
-            stamp = self._shown_at(seconds, camera.owner, env_of(camera.prim_path))
+            stamp = shown_at(self._updates, seconds, (camera.owner, env_of(camera.prim_path)))
             if stamp is None:
                 continue
             now = stamp.sec + stamp.nanosec * 1e-9
@@ -534,19 +543,20 @@ class Mirror:
 
         published = 0
         for lidar in list(_lidars.values()):
-            stamp = shown_before_latest(self._updates, (lidar.owner, env_of(lidar.prim_path)))
-            if stamp is None:
-                continue
             data, _ = lidar.output.get_data('generic-model-output')
             if data is None or data.size == 0:
                 continue
             gmo = parse_generic_model_output_data(data)
             if gmo.magicNumber != generic_model_output.getMagicNumberGMO():
                 continue
+            started = int(gmo.timestampNs) * 1e-9
+            stamp = shown_at(self._physics_updates, started + lidar.period / 2, (lidar.owner, env_of(lidar.prim_path)))
+            if stamp is None:
+                continue
             frame = (int(gmo.frameId), stamp.sec, stamp.nanosec)
             last = self._scan_frames.get(lidar.prim_path)
             if last is None or last[0] != frame[0]:
-                self._scan_started[lidar.prim_path] = int(gmo.timestampNs) * 1e-9
+                self._scan_started[lidar.prim_path] = started
             if last is not None and (last[0] == frame[0] or last[1:] == frame[1:]):
                 continue
             self._scan_frames[lidar.prim_path] = frame
@@ -674,7 +684,10 @@ class Mirror:
 
     def render(self, app: SimulationApp) -> bool:
         """Draw the next moment of every owner, False when none is complete yet."""
+        from isaacsim.core.simulation_manager import SimulationManager
         from peds import runtime as pedestrian_runtime
+
+        from isaac_utils.utils import loop_rates
 
         heads = [(owner, packet) for owner in self._packets for packet in self._take(owner)]
         if not heads:
@@ -685,20 +698,20 @@ class Mirror:
         written = sum(self._apply(packet) for _, packet in heads)
         t1 = time.perf_counter()
         now = 0.0
-        advances: list[float] = []
+        moved: list[tuple[float, float]] = []
         for owner, packet in heads:
             stamp, now = next(iter(packet.transforms)).header.stamp, _seconds(packet)
             last = self._last_stamp.get(owner)
             if last is not None and now > last:
                 self._interval[owner] = now - last
-                advances.append(now - last)
+                moved.append((now - last, now))
             if last is None or not last - MAX_STEP_S < now < last:
                 self._last_stamp[owner] = now
             env = packet_env(packet)
             pedestrian_runtime.draw_env(now, owner, env)
             self._shown[owner, env] = stamp
         t2 = time.perf_counter()
-        self._update(app, clock_step(advances))
+        self._update(app, clock_step(SimulationManager.get_simulation_time(), moved, loop_rates.physics_dt))
         t3 = time.perf_counter()
         published = self._publish_ready()
         scans = self._publish_scans()

@@ -50,34 +50,37 @@ The bridge logs one `topic_bridge: position drive <joint> kp=... kd=... max_forc
 
 `render_only:=true` (from `sim:=isaac` with another `sim.physics`, see the
 [sim README](../arena_runtime/arena_runtime/arena_runtime/sim/README.md#split-rendering))
-runs Isaac Sim as the renderer of another simulator,
-`isaac_utils/utils/render_only.py`. The timeline plays without a physics
-callback, `/clock` is not published, every prim a spawn adds loses its rigid
-body, collision, joint and articulation APIs, and only `camera`, `depth_camera`,
-`rgbd_camera` and `gpu_lidar` sensors are created. A robot's pose moves its own prim, so
-every link, mesh and sensor below it follows. Each pose packet from `/isaac/render/poses` is written to the Fabric
-`omni:fabric:localMatrix` of its prims (`render_write:=usd` writes the USD
-xform ops instead), the pedestrians of its env are placed and skinned at the
-packet's stamp (an env that sends no packets follows the others of its runtime),
-and one `app.update()` renders it. Packets of several envs with the same stamp go into
-one update, which waits up to 0.1 s for an env whose packet is due, unless that env is
-gone. That update moves the timeline by the sim time
-since the last packet, 1 s at most, and an update without a packet does not move it.
-Frames come out one update later, so each update
-remembers the timeline interval it covered and the packet the stage showed,
-and a frame's `ReferenceTime` picks that packet's stamp for the `Image` and
-`CameraInfo` it publishes. `render_sync:=true` renders each packet with a
+runs Isaac Sim as the renderer of another simulator, `isaac_utils/utils/render_only.py`.
+The timeline plays without a physics callback, `/clock` is not published, every prim a
+spawn adds loses its rigid body, collision, joint and articulation APIs, and only
+`camera`, `depth_camera`, `rgbd_camera` and `gpu_lidar` sensors are created. A robot's
+pose moves its own prim, so every link, mesh and sensor below it follows. Each pose
+packet from `/isaac/render/poses` is written to the Fabric `omni:fabric:localMatrix` of
+its prims (`render_write:=usd` writes the USD xform ops instead), the pedestrians of its
+env are placed and skinned at the packet's stamp (an env that sends no packets follows
+the others of its runtime), and one `app.update()` renders it. Packets of several envs
+with the same stamp go into one update, which waits up to 0.1 s for an env whose packet
+is due, unless that env is gone. That update moves the timeline by the sim time since
+the last packet, 1 s at most, in step with the packet's stamp so that a 10 Hz scan falls
+into one update, and an update without a packet does not move it. Frames come out one
+update later, so each update remembers the timeline interval it covered and the packet
+the stage showed, and a frame's `ReferenceTime` picks that packet's stamp for the
+`Image` and `CameraInfo` it publishes. `render_sync:=true` renders each packet with a
 synchronous replicator step instead.
 
-While a finished scan is missing after a packet's update, up to 3 updates without a packet
-follow, and a scan that still stays out is counted as `scans_missed` in `isaac/render/stats`.
-Each RTX lidar scan that is due in sim time goes out as a `LaserScan` on the lidar's
-scan topic, stamped with the packet the stage showed: per beam the median of up to 64 returns
-of the scan plane, `inf` without a return, `-inf` below `range_min`. While its
-points topic has a subscriber, the hits of the same scan also go out there as a
-`PointCloud2`. Every update publishes a JSON line on `isaac/render/stats` with the
-prims written, the `cameras` and `scans` it published, the queued packets and the
-time of each stage.
+While a finished scan is missing after a packet's update, up to 4 updates without a
+packet follow, and a scan that still stays out is counted as `scans_missed` in
+`isaac/render/stats`. Each RTX lidar scan that is due in sim time goes out as a
+`LaserScan` on the lidar's scan topic, stamped with the packet the stage showed in the
+middle of the scan. Its beams show the world at that stamp, except for a strip of 15
+degrees where the scan begins, behind the robot, which is one scan older. With more than
+one update per scan, as on a robot with a camera, a scan covers several moments and the
+stamp is that of the middle. It holds per beam the median of up to 64 returns of the
+scan plane, `inf` without a return, `-inf` below `range_min`. While its points topic has
+a subscriber, the hits of the same scan also go out there as a `PointCloud2`. Every
+lidar in Isaac runs at 10 Hz, whatever `update_rate` its robot's file sets. Every update
+publishes a JSON line on `isaac/render/stats` with the prims written, the `cameras` and
+`scans` it published, the queued packets and the time of each stage.
 
 `render_domains:=7,8,9` renders for several runtimes at once: one rclpy context
 and `isaac` node per ROS domain, each with its own spawn services and
