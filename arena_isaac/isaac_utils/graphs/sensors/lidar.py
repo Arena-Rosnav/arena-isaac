@@ -13,6 +13,7 @@ from arena_robots.sensors import output_topics
 from isaacsim.sensors.experimental.rtx import Lidar, LidarSensor
 
 from isaac_utils.utils.geom import Rotation, Translation
+from isaac_utils.utils.lidar_sector import START_AZIMUTH_DEG, valid_azimuths
 
 from . import SensorBase, join_topic, monotonic_sensor_time, resolve_link_prim
 
@@ -179,16 +180,10 @@ class SensorLidar(SensorBase):
         # gates output, so the firing rate must upscale samples to 360 degrees.
         per_revolution = float(horizontal.samples) * max(2.0 * math.pi / span, 1.0)
 
-        # The azimuth domain is [0, 360] with the seam at 0 (negative values
-        # clamp), shipped sector profiles center their FOV on 180, so a signed
-        # URDF sector shifts by 180 and a full revolution stays 0..360.
-        if span >= 2.0 * math.pi - 1e-6:
-            start_deg, end_deg = 0.0, 360.0
-        else:
-            start_deg = 180.0 + math.degrees(float(horizontal.min_angle))
-            end_deg = 180.0 + math.degrees(float(horizontal.max_angle))
+        start_deg, end_deg = valid_azimuths(float(horizontal.min_angle), float(horizontal.max_angle))
 
         overrides: list[tuple[tuple[str, ...], float]] = [
+            (('omni:sensor:Core:startAzimuthOffsetDeg',), START_AZIMUTH_DEG),
             (('omni:sensor:Core:startAzimuthDeg', 'omni:sensor:Core:validStartAzimuthDeg'), start_deg),
             (('omni:sensor:Core:endAzimuthDeg', 'omni:sensor:Core:validEndAzimuthDeg'), end_deg),
             (('omni:sensor:Core:rotationRateHz', 'omni:sensor:Core:scanRateBaseHz'), rate),
