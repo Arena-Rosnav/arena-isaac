@@ -58,14 +58,18 @@ body, collision, joint and articulation APIs, and only `camera`, `depth_camera`,
 `omni:fabric:localMatrix` of its prims (`render_write:=usd` writes the USD
 xform ops instead), the pedestrians of its env are placed and skinned at the
 packet's stamp (an env that sends no packets follows the others of its runtime),
-and one `app.update()` renders it. Frames come out one update later, so each update
+and one `app.update()` renders it. That update moves the timeline by the sim time
+since the last packet, 1 s at most, and an update without a packet does not move it.
+Frames come out one update later, so each update
 remembers the timeline interval it covered and the packet the stage showed,
 and a frame's `ReferenceTime` picks that packet's stamp for the `Image` and
 `CameraInfo` it publishes. `render_sync:=true` renders each packet with a
 synchronous replicator step instead.
 
-Each finished RTX lidar scan goes out as a `LaserScan` on the lidar's scan topic,
-stamped with the packet the stage showed: per beam the median of up to 64 returns
+While a finished scan is missing after a packet's update, up to 3 updates without a packet
+follow, and a scan that still stays out is counted as `scans_missed` in `isaac/render/stats`.
+Each RTX lidar scan that is due in sim time goes out as a `LaserScan` on the lidar's
+scan topic, stamped with the packet the stage showed: per beam the median of up to 64 returns
 of the scan plane, `inf` without a return, `-inf` below `range_min`. While its
 points topic has a subscriber, the hits of the same scan also go out there as a
 `PointCloud2`. Every update publishes a JSON line on `isaac/render/stats` with the
@@ -75,7 +79,9 @@ time of each stage.
 `render_domains:=7,8,9` renders for several runtimes at once: one rclpy context
 and `isaac` node per ROS domain, each with its own spawn services and
 `isaac/render/poses` queue, and no node in Isaac's own domain. Every update
-writes the head packet of each domain. Each camera and lidar publishes in the
+writes the head packet of each domain. The timeline follows the domain
+whose packet moved furthest, and a scan that comes more than half its period too
+early for its own domain is dropped. Each camera and lidar publishes in the
 domain whose spawn created it, stamped with that domain's packet, and each
 pedestrian is skinned at the stamp of its own domain. The `isaac/render/stats`
 line and the viewport services go out only in the first listed domain, so only

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import pytest
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import TransformStamped
 from tf2_msgs.msg import TFMessage
 
-from isaac_utils.utils.render_only import WORLD, env_of, packet_env, shown_before_latest
+from isaac_utils.utils.render_only import MAX_STEP_S, WORLD, clock_step, env_of, missing_scans, next_due, packet_env, shown_before_latest
 
 
 def _packet(parent: str, child: str) -> TFMessage:
@@ -28,3 +29,48 @@ def test_a_scan_takes_the_packet_shown_one_update_before_the_latest() -> None:
     assert shown_before_latest(updates, key) == Time(sec=1)
     assert shown_before_latest(updates[:1], key) is None
     assert shown_before_latest(updates, (None, 'env_2')) is None
+
+
+def test_the_clock_follows_the_packet_that_moved_furthest() -> None:
+    assert clock_step([0.02, 0.1]) == pytest.approx(0.1)
+
+
+def test_the_clock_stands_without_a_moving_packet() -> None:
+    assert clock_step([]) == 0.0
+
+
+def test_a_long_gap_moves_the_clock_by_the_most_one_frame_takes() -> None:
+    assert clock_step([MAX_STEP_S * 7]) == MAX_STEP_S
+
+
+def _sent(stamps: list[float], period: float) -> list[float]:
+    due, sent = None, []
+    for now in stamps:
+        after = next_due(now, now if due is None else due, period, period / 2)
+        if after is not None:
+            due = after
+            sent.append(now)
+    return sent
+
+
+def test_scans_that_wander_by_a_frame_all_go_out() -> None:
+    stamps = [0.0, 0.1, 0.18, 0.3, 0.42, 0.5]
+    assert _sent(stamps, 0.1) == stamps
+
+
+def test_scans_that_come_too_often_go_out_at_their_rate() -> None:
+    assert len(_sent([i * 0.04 for i in range(250)], 0.1)) == pytest.approx(100, abs=1)
+
+
+def test_scans_go_on_after_the_clock_jumps() -> None:
+    assert _sent([0.0, 0.1, 50.0, 50.1, 2.0, 2.1], 0.1) == [0.0, 0.1, 50.0, 50.1, 2.0, 2.1]
+
+
+def test_a_scan_is_missing_once_the_one_after_the_last_is_complete() -> None:
+    started, periods = {'a': 15.4, 'b': 15.5}, {'a': 0.1, 'b': 0.1}
+    assert missing_scans(started, periods, 15.652) == ['a']
+    assert missing_scans(started, periods, 15.552) == []
+
+
+def test_a_lidar_without_a_scan_yet_is_not_waited_for() -> None:
+    assert missing_scans({}, {'a': 0.1}, 50.0) == []

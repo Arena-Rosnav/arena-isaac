@@ -8,7 +8,7 @@ import json
 import math
 import time
 import typing
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -32,6 +32,8 @@ WORLD = 'world'
 SENSOR_TYPES = frozenset({'camera', 'depth_camera', 'rgbd_camera', 'gpu_lidar'})
 RETURNS_PER_BEAM = 64
 MAX_QUEUED = 100
+MAX_STEP_S = 1.0
+MAX_SCAN_UPDATES = 3
 OWNER: int | None = None
 
 
@@ -177,6 +179,23 @@ def shown_before_latest(updates: Sequence[tuple[float, float, Mapping[tuple[int 
     return updates[-2][2].get(key) if len(updates) >= 2 else None
 
 
+def clock_step(advances: Iterable[float]) -> float:
+    """How far Isaac's clock moves with a frame: the most sim time any of its packets brings, MAX_STEP_S at most."""
+    return min(max(advances, default=0.0), MAX_STEP_S)
+
+
+def next_due(now: float, due: float, period: float, early: float) -> float | None:
+    """When the output after one at `now` is due, None while `now` is more than `early` before `due`."""
+    if now < due - early and due - now <= 2 * period:
+        return None
+    return (due if abs(now - due) < period else now) + period
+
+
+def missing_scans(started: Mapping[str, float], periods: Mapping[str, float], now: float) -> list[str]:
+    """The lidars whose next scan is complete at `now` on Isaac's clock, by when their last one `started`."""
+    return [path for path, period in periods.items() if path in started and now > started[path] + 2 * period - 1e-6]
+
+
 def packet_env(packet: TFMessage) -> str:
     """The env of the prims a non-empty packet places."""
     from isaac_utils.utils.path import world_path
@@ -240,9 +259,11 @@ class Mirror:
     """Applies pose packets, renders, and publishes each finished camera frame with the stamp of the packet it shows, per owner node (the ROS domain a sensor was spawned from)."""
 
     def __init__(self, nodes: Mapping[int | None, rclpy.node.Node]) -> None:
+        import carb.settings
         import omni.timeline
         import omni.usd
         import usdrt
+        from omni.kit.loop import _loop
         from pxr import Tf, Usd
         from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
         from sensor_msgs.msg import CameraInfo, Image, LaserScan, PointCloud2, PointField
@@ -259,6 +280,8 @@ class Mirror:
         self._rt_stage = usdrt.Usd.Stage.Attach(omni.usd.get_context().get_stage_id())
         self._usdrt = usdrt
         self._timeline = omni.timeline.get_timeline_interface()
+        self._loop = _loop.acquire_loop_interface()
+        carb.settings.get_settings().set('/persistent/simulation/minFrameRate', round(1.0 / MAX_STEP_S))
         self._packets: dict[int | None, collections.deque[TFMessage]] = {owner: collections.deque() for owner in nodes}
         for owner, node in nodes.items():
             node.create_subscription(TFMessage, 'isaac/render/poses', functools.partial(self._on_packet, owner), QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
@@ -277,6 +300,8 @@ class Mirror:
         self._reference = -1.0
         self._scan_type = LaserScan
         self._scan_frames: dict[str, tuple[int, int, int]] = {}
+        self._scan_started: dict[str, float] = {}
+        self._scans_missed = 0
         self._dropping = False
 
     def _on_packet(self, owner: int | None, packet: TFMessage) -> None:
@@ -317,6 +342,7 @@ class Mirror:
         for path in [path for path in _lidars if not self._stage.GetPrimAtPath(path).IsValid()]:
             del _lidars[path]
             self._scan_frames.pop(path, None)
+            self._scan_started.pop(path, None)
         manifest: list[dict[str, object]] = [{'topic': c.topics.image or c.topics.depth, 'info_topic': c.topics.info, 'period': c.period, 'depth': 1 if SYNC else 2} for c in _cameras.values()]
         manifest += [{'topic': lidar.scan_topic, 'type': 'sensor_msgs/msg/LaserScan', 'period': lidar.period, 'depth': 2} for lidar in _lidars.values()]
         if manifest != self._published_manifest:
@@ -408,14 +434,15 @@ class Mirror:
                 written += 1
         return written
 
-    def _update(self, app: SimulationApp) -> None:
-        """One rendered update, remembering the timeline interval it covered and the packet the stage showed."""
+    def _update(self, app: SimulationApp, step: float) -> None:
+        """One rendered update of `step` seconds, remembering the timeline interval it covered and the packet the stage showed."""
         before = self._timeline.get_current_time()
         if SYNC:
             import omni.replicator.core as rep
 
             rep.orchestrator.step(rt_subframes=1, pause_timeline=False, delta_time=0.0)
         else:
+            self._loop.set_manual_step_size(step)
             app.update()
         if self._shown:
             self._updates.append((before, self._timeline.get_current_time(), dict(self._shown)))
@@ -423,7 +450,7 @@ class Mirror:
     def _shown_at(self, reference: float, owner: int | None, env: str) -> Time | None:
         """The packet of `env` from `owner` the stage showed during the update whose timeline interval holds `reference`."""
         for before, after, shown in reversed(self._updates):
-            if before - 1e-6 <= reference <= after + 1e-6:
+            if before + 1e-6 < reference <= after + 1e-6:
                 return shown.get((owner, env))
         return None
 
@@ -439,13 +466,13 @@ class Mirror:
             if stamp is None:
                 continue
             now = stamp.sec + stamp.nanosec * 1e-9
-            due = self._next_due.get(camera.prim_path, now)
-            if now < due - self._interval.get(camera.owner, 0.0) / 2 and due - now <= 2 * camera.period:
+            due = next_due(now, self._next_due.get(camera.prim_path, now), camera.period, self._interval.get(camera.owner, 0.0) / 2)
+            if due is None:
                 continue
             rgb, depth = (None if annotator is None else annotator.get_data() for annotator in (camera.rgb, camera.depth))
             if any(annotator is not None and (not isinstance(data, np.ndarray) or data.size == 0) for annotator, data in ((camera.rgb, rgb), (camera.depth, depth))):
                 continue
-            self._next_due[camera.prim_path] = (due if abs(now - due) < camera.period else now) + camera.period
+            self._next_due[camera.prim_path] = due
             self._send(camera, stamp, rgb, depth)
             published += 1
         return published
@@ -466,9 +493,16 @@ class Mirror:
                 continue
             frame = (int(gmo.frameId), stamp.sec, stamp.nanosec)
             last = self._scan_frames.get(lidar.prim_path)
+            if last is None or last[0] != frame[0]:
+                self._scan_started[lidar.prim_path] = int(gmo.timestampNs) * 1e-9
             if last is not None and (last[0] == frame[0] or last[1:] == frame[1:]):
                 continue
             self._scan_frames[lidar.prim_path] = frame
+            now = stamp.sec + stamp.nanosec * 1e-9
+            due = next_due(now, self._next_due.get(lidar.prim_path, now), lidar.period, lidar.period / 2)
+            if due is None:
+                continue
+            self._next_due[lidar.prim_path] = due
             count = int(gmo.numElements)
             azimuth, elevation, distance = (np.asarray(values, dtype=np.float64)[:count] for values in (gmo.x, gmo.y, gmo.z))
             ranges = scan_ranges(azimuth, elevation, distance, lidar)
@@ -477,6 +511,29 @@ class Mirror:
                 publisher.publish(self._lidar_cloud(lidar, stamp, ranges))
             published += 1
         return published
+
+    def _missing_scans(self) -> list[str]:
+        from isaacsim.core.simulation_manager import SimulationManager
+
+        if not self._scan_started:
+            return []
+        return missing_scans(self._scan_started, {path: lidar.period for path, lidar in _lidars.items()}, SimulationManager.get_simulation_time())
+
+    def _await_scans(self, app: SimulationApp) -> tuple[int, int]:
+        """Up to MAX_SCAN_UPDATES updates with the clock standing while a scan is missing, and the camera frames and scans they published."""
+        published = scans = 0
+        for _ in range(MAX_SCAN_UPDATES):
+            if not self._missing_scans():
+                return published, scans
+            self._update(app, 0.0)
+            published += self._publish_ready()
+            scans += self._publish_scans()
+        if missing := self._missing_scans():
+            self._scans_missed += len(missing)
+            for path in missing:
+                del self._scan_started[path]
+            next(iter(self._nodes.values())).get_logger().warning(f'{self._scans_missed} lidar scans did not arrive so far', throttle_duration_sec=60.0)
+        return published, scans
 
     def _scan(self, lidar: _Lidar, stamp: Time, ranges: np.ndarray) -> LaserScan:
         scan = self._scan_type()
@@ -558,7 +615,7 @@ class Mirror:
     def idle(self, app: SimulationApp) -> float:
         self._visual_only()
         self._sync_cameras()
-        self._update(app)
+        self._update(app, 0.0)
         self._publish_ready()
         self._publish_scans()
         return 0.005 if self._shown else 0.05
@@ -576,21 +633,25 @@ class Mirror:
         written = sum(self._apply(packet) for _, packet in heads)
         t1 = time.perf_counter()
         now = 0.0
+        advances: list[float] = []
         for owner, packet in heads:
             stamp = next(iter(packet.transforms)).header.stamp
             now = stamp.sec + stamp.nanosec * 1e-9
             last = self._last_stamp.get(owner)
             if last is not None and now > last:
                 self._interval[owner] = now - last
+                advances.append(now - last)
             self._last_stamp[owner] = now
             env = packet_env(packet)
             pedestrian_runtime.draw_env(now, owner, env)
             self._shown[owner, env] = stamp
         t2 = time.perf_counter()
-        self._update(app)
+        self._update(app, clock_step(advances))
         t3 = time.perf_counter()
         published = self._publish_ready()
         scans = self._publish_scans()
+        late_published, late = self._await_scans(app)
+        published, scans = published + late_published, scans + late
         t4 = time.perf_counter()
         self._stats.publish(
             self._string_type(
@@ -600,6 +661,7 @@ class Mirror:
                         'prims': written,
                         'cameras': published,
                         'scans': scans,
+                        'scans_missed': self._scans_missed,
                         'packets': len(heads),
                         'queued': sum(len(packets) for packets in self._packets.values()),
                         'reference': self._reference,
