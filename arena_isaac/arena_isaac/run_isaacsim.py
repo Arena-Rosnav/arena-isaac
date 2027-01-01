@@ -119,6 +119,7 @@ KIT_FILE_PATH = (
     if CONFIG["headless"]
     else "/isaac-sim/apps/isaacsim.exp.full.kit"
 )
+carb.settings.get_settings().set("/exts/isaacsim.physics.newton/auto_switch_on_startup", False)
 enable_extensions_from_kit(KIT_FILE_PATH)
 
 # Update the simulation app with the new extensions

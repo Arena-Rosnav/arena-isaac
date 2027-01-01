@@ -459,7 +459,7 @@ class Mirror:
             if stamp is None:
                 continue
             data, _ = lidar.output.get_data('generic-model-output')
-            if data is None:
+            if data is None or data.size == 0:
                 continue
             gmo = parse_generic_model_output_data(data)
             if gmo.magicNumber != generic_model_output.getMagicNumberGMO():
