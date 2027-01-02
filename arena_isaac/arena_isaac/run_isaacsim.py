@@ -328,6 +328,8 @@ stage_guard = _StageEditGuard(omni.usd.get_context().get_stage())
 world = World(physics_dt=loop_rates.physics_dt, rendering_dt=loop_rates.render_dt)
 if PHYSICS_ENGINE == "newton":
     _newton_apply_solver_cfg()
+else:
+    world.get_physics_context().set_solver_type("PGS")
 world.scene.add_ground_plane(size=100, z_position=-3.0)
 Material.physics(
     parent_prim_path=world_path(),

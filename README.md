@@ -11,7 +11,9 @@ arena feature isaac install
 arena launch sim:=isaac
 ```
 
-Needs an NVIDIA GPU. MuJoCo runs the physics unless `sim.physics:=isaac`.
+Needs an NVIDIA GPU. MuJoCo runs the physics unless `sim.physics:=isaac`. On Isaac's
+own physics jackal and husky turn on the spot but take gentle curves too wide, and
+ridgeback neither turns nor keeps its speed. Leave them to MuJoCo.
 
 ## First start
 
