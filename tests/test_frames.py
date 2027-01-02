@@ -6,6 +6,8 @@ from pathlib import Path
 
 import arena_robots
 import pytest
+from arena_robots.Robot import RobotIdentifier
+from arena_robots.served_urdf import canonical
 
 pytest.importorskip("pxr")
 
@@ -85,12 +87,12 @@ def test_missing_link_resolves_to_none() -> None:
     assert link(robot, 'base_footprint') is None
 
 
-URDFS = sorted((Path(arena_robots.__file__).resolve().parents[1] / 'tests' / 'golden').glob('*.urdf'))
+ROBOTS = sorted(path.parent.name for path in Path(arena_robots.ARENA_ROBOTS_DIR).glob('robots/*/assembly.yaml') if path.parent.name != 'fr3')
 
 
-def _imported(urdf: Path) -> tuple[Usd.Stage, Usd.Prim, dict[str, Usd.Prim], list[str]]:
+def _imported(robot_name: str) -> tuple[Usd.Stage, Usd.Prim, dict[str, Usd.Prim], list[str]]:
     """The robot as the importer lays it out: links nested along the joints, a body per link with mass or collision."""
-    robot = ET.parse(urdf).getroot()
+    robot = ET.fromstring(canonical(RobotIdentifier(robot_name).resolve_sync(), {}, contact=False))
     parents = {joint.find('child').get('link'): joint.find('parent').get('link') for joint in robot.findall('joint')}
     links = {element.get('name'): element for element in robot.findall('link')}
     stage = Usd.Stage.CreateInMemory()
@@ -106,9 +108,9 @@ def _imported(urdf: Path) -> tuple[Usd.Stage, Usd.Prim, dict[str, Usd.Prim], lis
     return stage, root, {name: stage.GetPrimAtPath(path(name)) for name in links}, [name for name in sensors if name in links]
 
 
-@pytest.mark.parametrize('urdf', URDFS, ids=lambda urdf: urdf.stem)
-def test_every_sensor_of_every_robot_hangs_on_a_body_that_moves(urdf: Path) -> None:
-    stage, robot, links, sensors = _imported(urdf)
+@pytest.mark.parametrize('robot_name', ROBOTS)
+def test_every_sensor_of_every_robot_hangs_on_a_body_that_moves(robot_name: str) -> None:
+    stage, robot, links, sensors = _imported(robot_name)
     for name in sensors:
         mounted = moving_body(robot, links[name]) or links[name]
         while mounted and not mounted.HasAPI(UsdPhysics.RigidBodyAPI):

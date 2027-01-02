@@ -5,11 +5,13 @@ from pathlib import Path
 
 import arena_robots
 import pytest
+from arena_robots.Robot import RobotIdentifier
+from arena_robots.served_urdf import canonical
 
 from isaac_utils.utils.inertials import prune_inertials, weigh_empty_root
 
-URDFS = sorted((Path(arena_robots.__file__).resolve().parents[1] / 'tests' / 'golden').glob('*_default.urdf'))
-EMPTY_ROOTS = {'f1tenth_default'}
+ROBOTS = sorted(path.parent.name for path in Path(arena_robots.ARENA_ROBOTS_DIR).glob('robots/*/assembly.yaml') if path.parent.name != 'fr3')
+EMPTY_ROOTS = {'f1tenth'}
 
 _ZERO = '<inertial><mass value="0"/><inertia ixx="0" iyy="0" izz="0" ixy="0" ixz="0" iyz="0"/></inertial>'
 _TINY = '<inertial><mass value="1e-09"/><inertia ixx="3.6e-08" iyy="3.6e-08" izz="6e-08" ixy="0" ixz="0" iyz="0"/></inertial>'
@@ -49,12 +51,12 @@ def test_a_root_without_an_inertial_stays_without_one():
     assert _mass(root, 'base') is None
 
 
-@pytest.mark.parametrize('urdf', URDFS, ids=lambda urdf: urdf.stem)
-def test_only_an_empty_root_that_carries_several_bodies_is_weighed(urdf: Path):
-    root = ET.parse(urdf).getroot()
+@pytest.mark.parametrize('robot', ROBOTS)
+def test_only_an_empty_root_that_carries_several_bodies_is_weighed(robot: str):
+    root = ET.fromstring(canonical(RobotIdentifier(robot).resolve_sync(), {}, contact=False))
     before = ET.tostring(root)
     weigh_empty_root(root)
-    if urdf.stem not in EMPTY_ROOTS:
+    if robot not in EMPTY_ROOTS:
         assert ET.tostring(root) == before
         return
     assert _mass(root, 'base_link') == 0.01
