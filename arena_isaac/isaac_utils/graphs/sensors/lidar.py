@@ -147,6 +147,8 @@ class SensorLidar(SensorBase):
         prim = prim_utils.get_prim_at_path(lidar.paths[0])
         prim.GetAttribute("omni:sensor:Core:nearRangeM").Set(float(self.config.range.min))
         prim.GetAttribute("omni:sensor:Core:farRangeM").Set(float(self.config.range.max))
+        echo = prim.GetAttribute("omni:sensor:Core:minDistBetweenEchosM")
+        echo.Set(min(echo.Get(), float(self.config.range.min)))
         self._apply_range_anchor(prim)
         self._apply_scan_pattern(prim)
         return lidar

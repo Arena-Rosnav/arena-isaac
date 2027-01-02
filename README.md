@@ -76,7 +76,8 @@ middle of the scan. Its beams show the world at that stamp, except for a strip o
 degrees where the scan begins, behind the robot, which is one scan older. With more than
 one update per scan, as on a robot with a camera, a scan covers several moments and the
 stamp is that of the middle. It holds per beam the median of up to 64 returns of the
-scan plane, `inf` without a return, `-inf` below `range_min`. While its points topic has
+scan plane, `inf` without a return. The sensor sees nothing nearer than `range_min`, a
+beam goes on through such a thing. While its points topic has
 a subscriber, the hits of the same scan also go out there as a `PointCloud2`. Every
 lidar in Isaac runs at 10 Hz, whatever `update_rate` its robot's file sets. Every update
 publishes a JSON line on `isaac/render/stats` with the prims written, the `cameras` and
