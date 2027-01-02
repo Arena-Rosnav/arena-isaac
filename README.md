@@ -30,7 +30,7 @@ and after 30 min in any case
 
 ## Robot import and joint drives
 
-`SpawnUrdf` sanitizes the URDF, imports it with `URDFImporterConfig(joint_target_type="velocity")` and builds the joint-state and command bridge from the `<ros2_control>` block of the URDF it was given. The importer writes every collider as an instanceable reference, and instanced mesh colliders on the robot links make no contacts, so `isaac_utils/utils/colliders.py` turns every instanceable prim holding a collider into a plain prim right after the import. The importer creates every drive without gains (its log says "Stiffness and damping not available ... actuator will be created without gain parameters"), so `isaac_utils/graphs/control` writes the gains afterwards, per command interface:
+`SpawnUrdf` sanitizes the URDF, imports it with `URDFImporterConfig(joint_target_type="velocity")` and builds the joint-state and command bridge from the `<ros2_control>` block of the URDF it was given. The importer writes every collider as an instanceable reference, and instanced mesh colliders on the robot links make no contacts, so `isaac_utils/utils/colliders.py` turns every instanceable prim holding a collider into a plain prim right after the import. It also multiplies the transforms of nested COLLADA nodes child first and leaves out those of instanced nodes, which puts a mesh such as the Create 3's bumper on edge, so `isaac_utils/utils/collada_nodes.py` hands it a copy of such a file with one node per geometry. The importer creates every drive without gains (its log says "Stiffness and damping not available ... actuator will be created without gain parameters"), so `isaac_utils/graphs/control` writes the gains afterwards, per command interface:
 
 | Command interface | Drive |
 | --- | --- |

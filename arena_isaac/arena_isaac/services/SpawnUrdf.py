@@ -17,6 +17,7 @@ import isaac_utils.graphs.sensors.sensors as sensors
 from isaac_utils.graphs import control, physics_engine
 from isaac_utils.managers import entity_lifecycle
 from isaac_utils.utils import frames, geom, render_only
+from isaac_utils.utils.collada_nodes import flatten_nodes
 from isaac_utils.utils.colliders import uninstance_colliders
 from isaac_utils.utils.drives import command_interfaces, strip_dynamics_damping
 from isaac_utils.utils.inertials import prune_inertials, weigh_empty_root
@@ -160,6 +161,12 @@ def sanitize_urdf_for_isaac(urdf_path: str) -> tuple[str, list[str]]:
                     os.symlink(original_abs_path, symlink_path)
 
                 tag.attrib['filename'] = symlink_path
+
+            if filename.lower().endswith('.dae'):
+                mesh = Path(tag.attrib['filename'].removeprefix('file://'))
+                flat = flatten_nodes(mesh, Path(tmp_mesh_dir_path))
+                if flat != mesh:
+                    tag.attrib['filename'] = str(flat)
 
     prune_inertials(root)
     weigh_empty_root(root)
