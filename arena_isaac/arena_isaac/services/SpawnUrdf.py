@@ -24,6 +24,7 @@ from isaac_utils.utils.material import Material, PhysicsParams
 from isaac_utils.utils.path import world_path
 from isaac_utils.utils.prim import ensure_path
 from isaac_utils.utils.rollers import expand_roller_wheels
+from isaac_utils.utils.sensor_links import part_sensor_visuals
 
 from .utils import Service, on_exception
 
@@ -162,6 +163,7 @@ def sanitize_urdf_for_isaac(urdf_path: str) -> tuple[str, list[str]]:
 
     prune_inertials(root)
     weigh_empty_root(root)
+    part_sensor_visuals(root, render_only.SENSOR_TYPES)
     strip_dynamics_damping(root, command_interfaces(root)[1])
 
     child_links = {child.attrib.get('link') for joint in root.iter('joint') for child in joint.iter('child')}
